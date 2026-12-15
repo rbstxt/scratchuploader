@@ -7,37 +7,41 @@
 
 ScratchUploder は、Scratch にログインして、共有・非共有・ゴミ箱の作品をファイルエクスプローラー感覚で整理し、一括 ZIP エクスポートや一括アップロードができる Rune 製デスクトップアプリです。macOS / Windows / Linux での動作を予定しています。
 
+UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒・白・グレー、控えめな ember グラデーション）に沿って設計しています。ダークサイドバー＋浮き上がった角丸パネルの中に「リスト＋詳細」スタイルのエクスプローラーを備え、既定の外観は **システム追従**（ライト / ダークは設定で切り替え可能）です。
+
 > これは Scratch 公式のクライアントではありません。Scratch / Scratch Team とは関係のない非公式ツールです。
 
 ## 主な機能
 
 - **ログイン**: ユーザー名＋パスワード、またはセッションID（`scratchsessionsid`）の 2 方式。
 - **複数アカウント**: アカウントを保存して切り替え。シークレット（セッションID）は OS の資格情報ストア（macOS キーチェーン / Windows 資格情報マネージャー / Linux Secret Service）に Rune の `credentials` 経由で保存します。
-- **作品一覧**: 「すべて / 共有 / 非共有 / ゴミ箱」を切り替え。サムネイル・タイトル・バッジ・更新日時・ID をコンパクトなグリッドで表示します。
-- **選択・検索・並び替え**: チェックボックスによる複数選択と「すべて選択」（⌘/Ctrl+A）、タイトル・ID の検索、更新日時 / タイトル / ID / 閲覧数での昇順・降順並び替え。
+- **作品一覧**: 「すべて / 共有 / 非共有 / ゴミ箱」を切り替え。Hex/OpenCode 風のリスト＋詳細ビュー（サムネイル・タイトル・状態タグ・ID・更新日時、右側に詳細・統計・操作）で表示します。サムネイルがない作品には、作品 ID から安定して決まる低彩度のプレースホルダーアート（グラデーション＋グリフ）を表示します。
+- **選択・検索・並び替え**: チェックボックスによる複数選択と「すべて選択」（⌘/Ctrl+A、一部選択時は mixed / indeterminate 表示）、タイトル・ID の検索、更新日時 / タイトル / ID / 閲覧数での昇順・降順並び替え。
 - **一括 ZIP エクスポート**: 選択した作品を `<ID>_<タイトル>.sb3` と `meta.json` にまとめて ZIP で書き出します。個別の `.sb3` ダウンロードにも対応。
 - **一括アップロード**: ZIP または個別の `.sb3` をアップロード。ドラッグ＆ドロップ対応。エクスポートした ZIP の `meta.json` にある ID を見て「新規作成」か「既存を更新」を選べます。上書き前に対象一覧を確認でき、タイトル重複も警告します。
 - **一括操作**: 共有 / 非共有 / ゴミ箱へ移動 / 復元 / 完全削除を確認ダイアログ付きで実行。
 - **作品の詳細パネル**: サムネイル、説明、ID、作者、各種日時、統計、Scratch で開くリンク、タイトル編集。
 - **オフラインキャッシュとバックアップ履歴**: 作品一覧・サムネイルをキャッシュしてオフラインでも閲覧可能。バックアップ履歴から再アップロードしたり、フォルダで表示したりできます。
-- **表示設定**: 日本語 / English の UI 切り替え、ライト / ダーク / システム外観。
+- **表示設定**: 日本語 / English の UI 切り替え、ライト / ダーク / システム外観（既定はシステム追従）。
 - **キーボードショートカット**: ⌘/Ctrl+F 検索、⌘/Ctrl+R 更新、⌘/Ctrl+O アップロード、⌘/Ctrl+E 選択を ZIP エクスポート、⌘/Ctrl+A すべて選択、⌫ ゴミ箱へ、Esc 選択解除。
 
 ## スクリーンショット
 
-以下は CI 上でデモデータを使ってレンダリングした、Rune のヘッドレスシーンスナップショットです（実際のウィンドウのスクリーンショットではありません）。
+以下は CI 上でデモデータを使ってヘッドレスレンダリングしたシーンスナップショットです（実際のウィンドウのスクリーンショットではありません）。
 
-| エクスプローラー（選択と詳細パネル） | エクスプローラー（一覧） |
+![ダーク: エクスプローラー＋詳細](docs/screenshots/selected-dark.png)
+
+| ダーク: 一覧 | ダーク: ログイン |
 | --- | --- |
-| ![エクスプローラー（選択と詳細パネル）](docs/screenshots/selected.png) | ![エクスプローラー](docs/screenshots/explorer.png) |
-| 一括アップロードと競合解決 | ダークテーマ |
-| ![一括アップロードと競合解決](docs/screenshots/upload.png) | ![ダークテーマ](docs/screenshots/explorer-dark.png) |
-| ログイン | 複数アカウント |
-| ![ログイン](docs/screenshots/login.png) | ![複数アカウント](docs/screenshots/accounts.png) |
+| ![ダーク: 一覧](docs/screenshots/explorer-dark.png) | ![ダーク: ログイン](docs/screenshots/login-dark.png) |
+| **ダーク: アップロード** | **ダーク: アップロード完了** |
+| ![ダーク: アップロード](docs/screenshots/upload-dark.png) | ![ダーク: アップロード完了](docs/screenshots/upload-done-dark.png) |
+| **ライト: エクスプローラー＋詳細** | **ライト: 一覧** |
+| ![ライト: エクスプローラー＋詳細](docs/screenshots/selected.png) | ![ライト: 一覧](docs/screenshots/explorer.png) |
 
-利用できるシーン（ライト）: `login`, `gate`, `explorer`, `selected`, `trash`, `confirm-delete`, `upload`, `upload-uploading`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
+利用できるシーン（ライト・18 シーン）: `login`, `gate`, `explorer`, `selected`, `trash`, `confirm-delete`, `upload`, `upload-uploading`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
 
-ダークテーマのバリアント: `login-dark`, `explorer-dark`, `selected-dark`, `upload-dark`, `upload-done-dark`, `accounts-dark`
+ダークテーマのバリアント（8 シーン）: `login-dark`, `explorer-dark`, `selected-dark`, `upload-dark`, `upload-uploading-dark`, `upload-done-dark`, `accounts-dark`, `toast-dark`
 
 ## アーキテクチャ
 
@@ -45,7 +49,9 @@ ScratchUploder は、Scratch にログインして、共有・非共有・ゴミ
 - **`crates/scapi`**: [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi) の Rust ポート。認証、作品一覧、ダウンロード / アップロード / 新規作成、共有・非共有、ゴミ箱・復元・完全削除、メタデータ更新、サムネイル取得を担当します。HTTP は `reqwest` + `rustls` を使用し、`wiremock` によるリクエスト形状のテストを備えています。
 - **非同期処理**: ネットワーク・ディスク I/O・資格情報ストア・アーカイブ生成はバックエンド側の tokio ランタイムで実行し、UI スレッドは `AppHandle::update` 経由のイベント更新だけを行います。
 - **保存場所**: Rune の `dirs::AppDirs`（アプリ ID `com.scratchuploader.app`）配下のデータ / キャッシュ / 設定ディレクトリに JSON ファイルやサムネイルを保存します。
-- **Rune の固定**: `rune` および `[patch.crates-io]` のエントリは Rune `dev` の特定リビジョン（`a87b9ea...`）に固定しています。
+- **デザインシステム**: [Rune](https://github.com/anomalyco/rune) の `rune-kit`（`default-features = false`）と `rune-theme-opencode` を直接利用しています。カラートークン・コンポーネントは OpenCode ブランドガイドライン（単一のニュートラルグレースケール、ink プライマリボタン、選択・フォーカスに link-blue アクセント）に従い、[Hex](https://github.com/anomalyco/hex) のデザインシステム（サイドバー＋浮き上がったパネル、リスト / 詳細の分割、静止時は隠れるスクロールバー）を参考にしています。ダークテーマには控えめな ember のアンビエントグラデーションを重ねています。
+- **フォント**: Inter（本文・UI）、IBM Plex Mono（数値・メタ情報）、Noto Sans JP（日本語フォールバック）。Rune の `AppSpec` でフォントを埋め込み、`Hani` / `Hrkt` スクリプトのフォールバックも Noto Sans JP に設定しています。いずれも SIL Open Font License 1.1 です。
+- **Rune の固定**: `rune`、`rune-kit`、`rune-theme-opencode` および `[patch.crates-io]` のエントリは Rune `dev` の特定リビジョン（`21b8b993dd96148fcda3d74081eb30c9cf01a5e6`）に固定しています。`Cargo.lock` もこの新しい固定に解決済みです。
 
 ## セキュリティとデータの扱い
 
@@ -75,12 +81,12 @@ cargo run
 ウィンドウを開かずに各シーンの PNG を生成できます。
 
 ```sh
-cargo run -- --scene explorer --snap target/explorer.png
-cargo run -- --scene login --snap target/login.png
-cargo run -- --scene explorer --snap target/explorer-dark.png --theme dark
+cargo run -- --scene explorer --snap target/explorer.png --theme light --scale 2 --settle
+cargo run -- --scene login --snap target/login.png --theme light --scale 2 --settle
+cargo run -- --scene selected --snap target/selected-dark.png --theme dark --scale 2 --settle
 ```
 
-テーマは `--theme light` / `--theme dark` で切り替えられます。その他のシーンは「スクリーンショット」の一覧を参照してください。
+テーマは `--theme light` / `--theme dark` で切り替えられます。`--scale 2` で 2 倍解像度、`--settle` でアニメーション・レイアウトが落ち着くまで待ってから撮影します。その他のシーンは「スクリーンショット」の一覧を参照してください。
 
 ### テストと CI
 
@@ -89,9 +95,9 @@ cargo test -p scapi
 cargo test --workspace
 ```
 
-CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `scapi` クレートとワークスペース全体のテストを実行し、macOS / Windows 上で `cargo check --workspace --all-targets` を実行します。
+CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `scapi` クレートとワークスペース全体のテストを実行し（解決済みの `Cargo.lock` を成果物としてアップロード）、macOS / Windows 上で `cargo check --workspace --all-targets` を実行します。
 
-Snapshots ジョブ（Ubuntu）では、全シーンを `--theme light --scale 2 --settle` で、ダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
+Snapshots ジョブ（Ubuntu）では、ソフトウェア Vulkan の Lavapipe（`mesa-vulkan-drivers` + `libvulkan1`、`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）を使って、18 シーンを `--theme light --scale 2 --settle`、8 シーンのダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
 
 ## 既知の制限と注意
 
@@ -105,33 +111,39 @@ Snapshots ジョブ（Ubuntu）では、全シーンを `--theme light --scale 2
 
 このプロジェクトは MIT ライセンスです。
 
-- [scapi](https://github.com/kakeruzoku/scapi) — kakeruzoku 氏による MIT ライセンスの Scratch API クライアント（`crates/scapi` はその Rust ポートです）
-- [Rune](https://github.com/anomalyco/rune) — Anomaly による MIT ライセンスの Rust 製 UI フレームワーク
-- [Noto Sans JP](https://github.com/google/fonts/tree/main/ofl/notosansjp) — Google / Adobe による SIL Open Font License 1.1 の日本語フォント（`assets/fonts/NotoSansJP-VariableFont_wght.ttf`、ライセンス全文は `assets/fonts/OFL-NotoSansJP.txt`）
+- [Hex](https://github.com/anomalyco/hex) — Anomaly, MIT（OpenCode デザイン言語の Rune 実装・UI 構成の参考）
+- [OpenCode](https://github.com/anomalyco/opencode) / [OpenCode brand](https://opencode.ai/brand) — Anomaly, MIT（デザインガイドライン・カラースケールの参考）
+- [Rune](https://github.com/anomalyco/rune) — Anomaly, MIT（`rune-kit` / `rune-theme-opencode` を含む Rust 製 UI フレームワーク）
+- [scapi](https://github.com/kakeruzoku/scapi) — kakeruzoku, MIT（`crates/scapi` はその Rust ポートです）
+- Fonts: Inter (SIL OFL 1.1, `assets/fonts/OFL-Inter.txt`), IBM Plex Mono (SIL OFL 1.1, `assets/fonts/OFL-IBMPlexMono.txt`), Noto Sans JP (SIL OFL 1.1, `assets/fonts/OFL-NotoSansJP.txt`)
 
 ## 開発レイアウト
 
 ```text
 scratchuploader/
 ├── Cargo.toml              # ルートクレートと workspace 設定（Rune の固定を含む）
-├── Cargo.lock
+├── Cargo.lock              # 新しい Rune 固定に解決済みのロックファイル
 ├── LICENSE                 # MIT ライセンス
 ├── rune.toml               # rune dev 用の設定（ホットパッチ対象と bin）
 ├── assets/
-│   ├── icon.svg            # アプリアイコン
-│   └── fonts/              # Noto Sans JP フォントと OFL ライセンス
+│   ├── icon.svg            # アプリアイコン（モノクログラデーションのアップロードマーク）
+│   └── fonts/              # InterVariable / IBMPlexMono / NotoSansJP と OFL ライセンス
 ├── docs/
-│   └── screenshots/        # CI でレンダリングしたヘッドレススナップショット
+│   └── screenshots/        # CI でレンダリングしたヘッドレススナップショット（ライト / ダーク）
 ├── src/
 │   ├── main.rs             # エントリポイント
 │   ├── app.rs              # アプリ状態とイベント処理
 │   ├── view/               # Rune の画面・コンポーネント
+│   │   ├── explorer.rs     # サイドバー＋リスト / 詳細のエクスプローラー
+│   │   ├── login.rs        # ログイン / アカウント選択
+│   │   ├── modals.rs       # アップロード・設定・履歴などのモーダル
+│   │   └── widgets.rs      # 共有ウィジェット（ボタン・チェックボックス等）
 │   ├── backend.rs          # tokio ランタイム上のバックグラウンド処理
 │   ├── archive.rs          # ZIP エクスポート / インポート計画と .sb3 検証
 │   ├── model.rs            # 共有データモデルとフィルタ・並び替え
 │   ├── store.rs            # 設定・キャッシュ・履歴の永続化
-│   ├── theme.rs            # テーマ定義
-│   ├── icons.rs            # アイコン
+│   ├── theme.rs            # OpenCode キットのトークン・タイポグラフィ・Paint
+│   ├── icons.rs            # OpenCode アイコンカタログとカスタム 16pt グリフ
 │   ├── i18n.rs             # 日本語 / English 文字列
 │   └── lib.rs
 ├── crates/
@@ -143,8 +155,8 @@ scratchuploader/
 
 ## English Summary
 
-**ScratchUploder** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects with thumbnails, search, sort and multi-select, bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs, a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes, and keyboard shortcuts.
+**ScratchUploder** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects in an OpenCode/Hex-inspired minimal black/white/grey list-detail explorer (thumbnail, title, status tag, ID and update time on the left; details, stats and actions on the right), search, sort and multi-select (with an indeterminate "select all" state), bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs, a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes (defaults to following the system), and keyboard shortcuts. The UI uses `rune-kit` and `rune-theme-opencode` with OpenCode brand tokens (single neutral grey scale, ink primary buttons, link-blue accent for selection/focus), a subtle ember ambient gradient in dark mode, Hex-style sidebar plus raised panel layout and hidden-at-rest scrollbars, and embedded Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1, Japanese script fallback configured).
 
 The Scratch API client lives in `crates/scapi`, a Rust port of [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi). Passwords are used once to obtain a session ID and are never stored; only the session ID is kept in the OS credential store. Data and caches are plain JSON/image files in the app directories (`com.scratchuploader.app`).
 
-Build with `cargo run` (first build is heavy because Rune is pinned to a git revision; see the Japanese sections above for snapshot and test commands). Permanent deletion is best-effort against Scratch's old web endpoint, live authenticated tests require a real Scratch account, and Scratch may require captcha/login verification on some networks. This project is not affiliated with Scratch or the Scratch Team and is provided as-is under the MIT license. Credits to kakeruzoku (scapi, MIT) and Anomaly (Rune, MIT).
+Build with `cargo run` (first build is heavy because Rune is pinned to git revision `21b8b993dd96148fcda3d74081eb30c9cf01a5e6`; `Cargo.lock` is resolved to it; see the Japanese sections above for snapshot and test commands). CI renders 18 light and 8 dark headless snapshots on Ubuntu with software Vulkan (Lavapipe: `mesa-vulkan-drivers` + `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`) and uploads them as the `scratchuploader-snapshots` artifact; the test job also uploads the resolved `Cargo.lock`. Permanent deletion is best-effort against Scratch's old web endpoint, live authenticated tests require a real Scratch account, and Scratch may require captcha/login verification on some networks. This project is not affiliated with Scratch or the Scratch Team and is provided as-is under the MIT license. Credits to Anomaly (Hex, OpenCode / OpenCode brand, Rune with `rune-kit` and `rune-theme-opencode`, all MIT), kakeruzoku (scapi, MIT), and the Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1).
