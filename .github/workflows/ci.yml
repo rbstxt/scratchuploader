@@ -61,3 +61,54 @@ jobs:
 
       - name: Check workspace
         run: cargo check --workspace --all-targets
+
+  snapshots:
+    name: Snapshots (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubuntu-test
+
+      - name: Build app
+        run: cargo build --bin scratchuploader
+
+      - name: Render headless snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/snaps
+          scenes=(
+            login gate explorer selected trash confirm-delete
+            upload upload-done accounts history settings edit
+            offline empty search-empty auth-error
+          )
+          for scene in "${scenes[@]}"; do
+            echo "Rendering $scene"
+            ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene.png" --scale 2 --settle
+          done
+          for scene in explorer upload; do
+            echo "Rendering $scene-dark"
+            ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene-dark.png" --theme dark --scale 2 --settle
+          done
+          ls -la target/snaps/*.png > target/snaps/index.txt
+          cat target/snaps/index.txt
+
+      - name: Upload snapshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scratchuploader-snapshots
+          path: target/snaps/
+          if-no-files-found: error
+          retention-days: 14
