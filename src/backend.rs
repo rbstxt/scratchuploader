@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::credentials::Credentials;
-use scapi::{MetadataPatch, Project, ProjectKind, ScratchClient, ScratchEndpoints, ScapiError};
+use scapi::{MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints};
 use tokio::sync::Semaphore;
 
 use crate::archive::{self, ExportItem, RawCandidate};
 use crate::model::{
-    AccountIndex, AuthKind, BulkAction, CacheFile, HistoryEntry, HistoryFile, Settings,
-    PROJECT_KINDS,
+    AccountIndex, AccountMeta, AuthKind, BulkAction, CacheFile, HistoryEntry, HistoryFile,
+    PROJECT_KINDS, Settings,
 };
 use crate::store::{self, Store};
 
@@ -229,7 +229,7 @@ impl Backend {
 
     pub fn spawn_bootstrap(&self) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let store = back.store.clone();
             let creds = back.creds.clone();
             let loaded = tokio::task::spawn_blocking(move || {
@@ -239,14 +239,20 @@ impl Backend {
                 let mut accounts = Vec::with_capacity(index.accounts.len());
                 for meta in &index.accounts {
                     let key = store::user_key(&meta.username);
-                    let (session_id, credential_error) = match creds.read_account(CRED_SERVICE, &key) {
-                        Ok(Some(cred)) => (
-                            Some(String::from_utf8_lossy(cred.secret()).trim().trim_matches('"').to_string()),
-                            None,
-                        ),
-                        Ok(None) => (None, None),
-                        Err(err) => (None, Some(err.to_string())),
-                    };
+                    let (session_id, credential_error) =
+                        match creds.read_account(CRED_SERVICE, &key) {
+                            Ok(Some(cred)) => (
+                                Some(
+                                    String::from_utf8_lossy(cred.secret())
+                                        .trim()
+                                        .trim_matches('"')
+                                        .to_string(),
+                                ),
+                                None,
+                            ),
+                            Ok(None) => (None, None),
+                            Err(err) => (None, Some(err.to_string())),
+                        };
                     accounts.push(BootAccount {
                         meta: meta.clone(),
                         session_id: session_id.filter(|s| !s.is_empty()),
@@ -256,40 +262,53 @@ impl Backend {
                 let active = index
                     .active
                     .clone()
+                    .filter(|name| {
+                        accounts
+                            .iter()
+                            .any(|a| a.meta.username.eq_ignore_ascii_case(name))
+                    })
                     .or_else(|| accounts.first().map(|a| a.meta.username.clone()));
                 let cache = active.as_deref().and_then(|u| store.load_cache(u));
                 (settings, history, accounts, active, cache)
             })
             .await;
-            if let Ok((settings, history, accounts, active, cache)) = loaded {
-                back.send(AppEvent::Bootstrapped {
-                    settings,
-                    history,
-                    accounts,
-                    active,
-                    cache,
-                });
-            }
+            let (settings, history, accounts, active, cache) = match loaded {
+                Ok(loaded) => loaded,
+                Err(_) => (
+                    Settings::default(),
+                    HistoryFile::default(),
+                    Vec::new(),
+                    None,
+                    None,
+                ),
+            };
+            back.send(AppEvent::Bootstrapped {
+                settings,
+                history,
+                accounts,
+                active,
+                cache,
+            });
         });
     }
 
     pub fn spawn_save_settings(&self, settings: Settings) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || back.store.save_settings(&settings)).await;
         });
     }
 
     pub fn spawn_save_accounts(&self, index: AccountIndex) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || back.store.save_accounts(&index)).await;
         });
     }
 
     pub fn spawn_remove_credential(&self, username: String) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let creds = back.creds.clone();
             let key = store::user_key(&username);
             let result = tokio::task::spawn_blocking(move || {
@@ -306,8 +325,10 @@ impl Backend {
 
     pub fn spawn_logout_remote(&self, session_id: String) {
         let back = self.clone();
-        back.spawn(async move {
-            if let Ok(client) = ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            if let Ok(client) =
+                ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 let _ = client.logout().await;
             }
         });
@@ -317,23 +338,29 @@ impl Backend {
 
     pub fn spawn_login_password(&self, username: String, password: String) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let username = username.trim().to_string();
             let result = ScratchClient::login(&username, &password).await;
-            back.finish_login(result, AuthKind::Password, &username).await;
+            back.finish_login(result, AuthKind::Password, &username)
+                .await;
         });
     }
 
     pub fn spawn_login_session(&self, session_id: String) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let session_id = session_id.trim().trim_matches('"').to_string();
             let result = ScratchClient::with_session_id_info(&session_id).await;
             back.finish_login(result, AuthKind::Session, "").await;
         });
     }
 
-    async fn finish_login(&self, result: scapi::Result<scapi::AccountSession>, auth: AuthKind, fallback_name: &str) {
+    async fn finish_login(
+        &self,
+        result: scapi::Result<scapi::AccountSession>,
+        auth: AuthKind,
+        fallback_name: &str,
+    ) {
         match result {
             Ok(session) => {
                 let username = if session.info.username.trim().is_empty() {
@@ -345,7 +372,9 @@ impl Backend {
                 let creds = self.creds.clone();
                 let secret = session.session_id.clone().into_bytes();
                 let stored = tokio::task::spawn_blocking(move || {
-                    creds.write_account(CRED_SERVICE, &key, &secret).map_err(|e| e.to_string())
+                    creds
+                        .write_account(CRED_SERVICE, &key, &secret)
+                        .map_err(|e| e.to_string())
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
@@ -376,7 +405,7 @@ impl Backend {
 
     pub fn spawn_load_cache(&self, username: String) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let store = back.store.clone();
             let name = username.clone();
             let cache = tokio::task::spawn_blocking(move || store.load_cache(&name))
@@ -391,8 +420,9 @@ impl Backend {
 
     pub fn spawn_fetch_projects(&self, username: String, session_id: String) {
         let back = self.clone();
-        back.spawn(async move {
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(c) => c,
                 Err(err) => {
                     back.send(AppEvent::ProjectsFailed {
@@ -417,11 +447,7 @@ impl Backend {
                     Ok(list) => {
                         tabs.insert(kind, list);
                     }
-                    Err(err) => {
-                        if first_error.as_ref().is_none_or(|e| !e.is_auth_error()) {
-                            first_error = Some(err);
-                        }
-                    }
+                    Err(err) => pick_project_error(&mut first_error, err),
                 }
             }
             if let Some(err) = first_error {
@@ -435,7 +461,8 @@ impl Backend {
             let fetched_at = crate::model::now_iso();
             let store = back.store.clone();
             let (u, fa, tabs_for_disk) = (username.clone(), fetched_at.clone(), tabs.clone());
-            let _ = tokio::task::spawn_blocking(move || store.save_cache(&u, &fa, &tabs_for_disk)).await;
+            let _ = tokio::task::spawn_blocking(move || store.save_cache(&u, &fa, &tabs_for_disk))
+                .await;
             back.send(AppEvent::ProjectsLoaded {
                 username,
                 tabs,
@@ -447,7 +474,7 @@ impl Backend {
     /// Fetch thumbnails for `ids`, using the disk cache first. Duplicate ids are ignored.
     pub fn spawn_thumbnails(&self, session_id: String, ids: Vec<u64>) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let client = ScratchClient::from_session(&session_id, ScratchEndpoints::default()).ok();
             let sem = Arc::new(Semaphore::new(THUMB_CONCURRENCY));
             let mut seen = std::collections::HashSet::new();
@@ -459,8 +486,19 @@ impl Backend {
                     // A cached file is served without touching the network.
                     if let Ok(png) = tokio::fs::read(&path).await {
                         if !png.is_empty() {
-                            back.decode_and_send_thumbnail(id, png).await;
-                            continue;
+                            if let Some((width, height, rgba)) =
+                                decode_thumbnail_blocking(png).await
+                            {
+                                back.send(AppEvent::Thumbnail {
+                                    id,
+                                    width,
+                                    height,
+                                    rgba,
+                                });
+                                continue;
+                            }
+                            // Corrupt cache entry: drop it and try the network below.
+                            let _ = tokio::fs::remove_file(&path).await;
                         }
                     }
                 }
@@ -471,48 +509,57 @@ impl Backend {
                 let back = back.clone();
                 let sem = sem.clone();
                 tokio::spawn(async move {
-                    let Ok(_permit) = sem.acquire_owned().await else {
-                        return;
+                    let permit = match sem.acquire_owned().await {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            back.send(AppEvent::ThumbnailFailed { id });
+                            return;
+                        }
                     };
                     match client.fetch_thumbnail(id).await {
                         Ok(png) if !png.is_empty() => {
                             let store = back.store.clone();
                             let png_for_disk = png.clone();
-                            let _ = tokio::task::spawn_blocking(move || store.write_thumb(id, &png_for_disk)).await;
-                            back.decode_and_send_thumbnail(id, png).await;
+                            let _ = tokio::task::spawn_blocking(move || {
+                                store.write_thumb(id, &png_for_disk)
+                            })
+                            .await;
+                            match decode_thumbnail_blocking(png).await {
+                                Some((width, height, rgba)) => back.send(AppEvent::Thumbnail {
+                                    id,
+                                    width,
+                                    height,
+                                    rgba,
+                                }),
+                                None => back.send(AppEvent::ThumbnailFailed { id }),
+                            }
                         }
                         _ => back.send(AppEvent::ThumbnailFailed { id }),
                     }
+                    drop(permit);
                 });
             }
         });
     }
 
-    async fn decode_and_send_thumbnail(&self, id: u64, png: Vec<u8>) {
-        let decoded = tokio::task::spawn_blocking(move || {
-            store::decode_thumbnail_png(&png, THUMB_MAX_W, THUMB_MAX_H)
-        })
-        .await;
-        match decoded {
-            Ok(Ok((width, height, rgba))) => self.send(AppEvent::Thumbnail {
-                id,
-                width,
-                height,
-                rgba,
-            }),
-            _ => self.send(AppEvent::ThumbnailFailed { id }),
-        }
-    }
-
     // ------------------------------------------------------------------ export / download
 
-    pub fn spawn_export_zip(&self, username: String, session_id: String, projects: Vec<Project>, path: PathBuf) {
+    pub fn spawn_export_zip(
+        &self,
+        username: String,
+        session_id: String,
+        projects: Vec<Project>,
+        path: PathBuf,
+    ) {
         let back = self.clone();
-        back.spawn(async move {
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(c) => c,
                 Err(err) => {
-                    back.send(AppEvent::ExportFailed { message: err.to_string() });
+                    back.send(AppEvent::ExportFailed {
+                        message: err.to_string(),
+                    });
                     return;
                 }
             };
@@ -565,12 +612,17 @@ impl Backend {
                     return;
                 }
                 Err(e) => {
-                    back.send(AppEvent::ExportFailed { message: e.to_string() });
+                    back.send(AppEvent::ExportFailed {
+                        message: e.to_string(),
+                    });
                     return;
                 }
             };
             let path_for_write = path.clone();
-            let write = tokio::task::spawn_blocking(move || write_bytes_atomic(&path_for_write, &zip_bytes)).await;
+            let write = tokio::task::spawn_blocking(move || {
+                write_bytes_atomic(&path_for_write, &zip_bytes)
+            })
+            .await;
             match write {
                 Ok(Ok(())) => {}
                 Ok(Err(message)) => {
@@ -578,7 +630,9 @@ impl Backend {
                     return;
                 }
                 Err(e) => {
-                    back.send(AppEvent::ExportFailed { message: e.to_string() });
+                    back.send(AppEvent::ExportFailed {
+                        message: e.to_string(),
+                    });
                     return;
                 }
             }
@@ -607,16 +661,26 @@ impl Backend {
         });
     }
 
-    pub fn spawn_download_single(&self, username: String, session_id: String, project: Project, path: PathBuf) {
+    pub fn spawn_download_single(
+        &self,
+        username: String,
+        session_id: String,
+        project: Project,
+        path: PathBuf,
+    ) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             back.send(AppEvent::SingleDownloadProgress {
                 title: project.title.clone(),
             });
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(c) => c,
                 Err(err) => {
-                    let history = back.store.load_history();
+                    let store = back.store.clone();
+                    let history = tokio::task::spawn_blocking(move || store.load_history())
+                        .await
+                        .unwrap_or_default();
                     back.send(AppEvent::SingleDownloadFinished {
                         path: path.display().to_string(),
                         ok: false,
@@ -629,7 +693,8 @@ impl Backend {
             let result = match client.download_project(project.id).await {
                 Ok(bytes) => {
                     let p = path.clone();
-                    match tokio::task::spawn_blocking(move || write_bytes_atomic(&p, &bytes)).await {
+                    match tokio::task::spawn_blocking(move || write_bytes_atomic(&p, &bytes)).await
+                    {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(message)) => Err(message),
                         Err(e) => Err(e.to_string()),
@@ -679,13 +744,26 @@ impl Backend {
 
     // ------------------------------------------------------------------ bulk actions
 
-    pub fn spawn_bulk(&self, username: String, session_id: String, action: BulkAction, ids: Vec<u64>) {
+    pub fn spawn_bulk(
+        &self,
+        username: String,
+        session_id: String,
+        action: BulkAction,
+        ids: Vec<u64>,
+    ) {
         let back = self.clone();
-        back.spawn(async move {
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            let total = ids.len();
+            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(c) => c,
                 Err(err) => {
                     let failed = ids.into_iter().map(|id| (id, err.to_string())).collect();
+                    back.send(AppEvent::BulkProgress {
+                        action,
+                        done: total,
+                        total,
+                    });
                     back.send(AppEvent::BulkFinished {
                         action,
                         succeeded: Vec::new(),
@@ -695,7 +773,6 @@ impl Backend {
                     return;
                 }
             };
-            let total = ids.len();
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
             let mut auth = false;
@@ -742,7 +819,7 @@ impl Backend {
 
     pub fn spawn_prepare_upload(&self, request_id: u64, paths: Vec<PathBuf>) {
         let back = self.clone();
-        back.spawn(async move {
+        self.spawn(async move {
             let candidates = tokio::task::spawn_blocking(move || read_import_paths(&paths))
                 .await
                 .unwrap_or_default();
@@ -755,8 +832,10 @@ impl Backend {
 
     pub fn spawn_upload(&self, username: String, session_id: String, jobs: Vec<UploadJob>) {
         let back = self.clone();
-        back.spawn(async move {
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            let total = jobs.len();
+            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(c) => c,
                 Err(err) => {
                     let results = jobs
@@ -769,6 +848,11 @@ impl Backend {
                             auth: false,
                         })
                         .collect();
+                    back.send(AppEvent::UploadProgress {
+                        done: total,
+                        total,
+                        title: String::new(),
+                    });
                     back.send(AppEvent::UploadFinished {
                         results,
                         auth_failed: false,
@@ -776,7 +860,6 @@ impl Backend {
                     return;
                 }
             };
-            let total = jobs.len();
             let mut results = Vec::with_capacity(total);
             let mut auth_failed = false;
             for (i, job) in jobs.into_iter().enumerate() {
@@ -797,7 +880,9 @@ impl Backend {
                 }
                 let res: scapi::Result<u64> = match job.target {
                     UploadTarget::New => client.create_project(&job.title, &job.bytes).await,
-                    UploadTarget::Update(id) => client.upload_project(id, &job.bytes).await.map(|()| id),
+                    UploadTarget::Update(id) => {
+                        client.upload_project(id, &job.bytes).await.map(|()| id)
+                    }
                 };
                 match res {
                     Ok(project_id) => results.push(UploadResult {
@@ -839,8 +924,9 @@ impl Backend {
 
     pub fn spawn_edit_metadata(&self, session_id: String, project_id: u64, patch: MetadataPatch) {
         let back = self.clone();
-        back.spawn(async move {
-            let result = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+        self.spawn(async move {
+            let result = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            {
                 Ok(client) => client
                     .update_metadata(project_id, patch)
                     .await
@@ -849,6 +935,23 @@ impl Backend {
             };
             back.send(AppEvent::EditMetadataFinished { project_id, result });
         });
+    }
+}
+
+async fn decode_thumbnail_blocking(png: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+    tokio::task::spawn_blocking(move || store::decode_thumbnail_png(&png, THUMB_MAX_W, THUMB_MAX_H))
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+}
+
+/// Keep the first error, unless a later one is an auth error (which the UI handles specially).
+fn pick_project_error(first: &mut Option<ScapiError>, err: ScapiError) {
+    if first
+        .as_ref()
+        .is_none_or(|existing| !existing.is_auth_error() && err.is_auth_error())
+    {
+        *first = Some(err);
     }
 }
 
@@ -920,7 +1023,10 @@ fn read_import_paths(paths: &[PathBuf]) -> Vec<RawCandidate> {
 fn tmp_sibling(path: &Path) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("export");
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
     path.with_file_name(format!(".{name}.part-{pid}-{seq}"))
 }
 
@@ -950,7 +1056,9 @@ mod tests {
     #[test]
     fn login_errors_are_classified() {
         assert_eq!(
-            classify_login_error(&ScapiError::LoginFailed("Incorrect username or password".into())),
+            classify_login_error(&ScapiError::LoginFailed(
+                "Incorrect username or password".into()
+            )),
             LoginErrorKind::InvalidCredentials
         );
         assert_eq!(
@@ -974,14 +1082,18 @@ mod tests {
             LoginErrorKind::InvalidCredentials
         );
         assert_eq!(
-            classify_login_error(&ScapiError::Http { status: 500, message: String::new() }),
+            classify_login_error(&ScapiError::Http {
+                status: 500,
+                message: String::new()
+            }),
             LoginErrorKind::Unknown
         );
     }
 
     #[test]
     fn atomic_write_replaces_existing_file_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!("scratchuploader-atomic-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("scratchuploader-atomic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested/out.zip");
         write_bytes_atomic(&path, b"first").unwrap();
@@ -994,5 +1106,111 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tiny_sb3(name: &str) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        w.start_file("project.json", opts).unwrap();
+        let json = format!(
+            r#"{{"targets":[{{"isStage":true,"name":"Stage"}},{{"isStage":false,"name":"{name}"}}]}}"#
+        );
+        w.write_all(json.as_bytes()).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    fn tiny_zip_of_sb3(name: &str, sb3: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        w.start_file(name, opts).unwrap();
+        w.write_all(sb3).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn read_import_paths_filters_dedups_and_reports_bad_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "scratchuploader-imports-{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sb3 = tiny_sb3("Circle");
+        let bundle = tiny_zip_of_sb3("nested/Round.sb3", &sb3);
+        std::fs::write(dir.join("B.SB3"), &sb3).unwrap();
+        std::fs::write(dir.join("a.sb3"), &sb3).unwrap();
+        std::fs::write(dir.join("bundle.zip"), &bundle).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"ignore me").unwrap();
+        let paths = vec![
+            dir.join("notes.txt"),
+            dir.join("a.sb3"),
+            dir.join("a.sb3"),
+            dir.join("B.SB3"),
+            dir.join("bundle.zip"),
+            dir.join("missing.sb3"),
+        ];
+        let cands = read_import_paths(&paths);
+        // a.sb3, B.SB3 and nested/Round.sb3 are valid; missing.sb3 fails with a message.
+        assert_eq!(cands.len(), 4);
+        let valid: Vec<&RawCandidate> = cands.iter().filter(|c| c.is_valid()).collect();
+        assert_eq!(valid.len(), 3);
+        let mut titles: Vec<&str> = valid.iter().map(|c| c.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, vec!["B", "Round", "a"]);
+        let invalid: Vec<&RawCandidate> = cands.iter().filter(|c| !c.is_valid()).collect();
+        assert_eq!(invalid.len(), 1);
+        assert_eq!(invalid[0].source_name, "missing.sb3");
+        assert!(invalid[0].error.as_deref().unwrap().contains("cannot read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_error_prefers_auth_and_otherwise_keeps_first() {
+        let mut first = None;
+        pick_project_error(&mut first, ScapiError::Network("first".into()));
+        pick_project_error(&mut first, ScapiError::Network("second".into()));
+        assert!(matches!(first, Some(ScapiError::Network(ref m)) if m == "first"));
+        pick_project_error(&mut first, ScapiError::InvalidSession("expired".into()));
+        assert!(matches!(first, Some(ScapiError::InvalidSession(_))));
+        pick_project_error(&mut first, ScapiError::Forbidden("later".into()));
+        assert!(matches!(first, Some(ScapiError::InvalidSession(_))));
+    }
+
+    #[test]
+    fn memory_bootstrap_emits_default_state() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let emit: Emit = Arc::new(move |event: AppEvent| {
+            let _ = tx.send(event);
+        });
+        let backend = Backend::memory(emit);
+        backend.spawn_bootstrap();
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("bootstrapped event");
+        match event {
+            AppEvent::Bootstrapped {
+                settings,
+                history,
+                accounts,
+                active,
+                cache,
+            } => {
+                assert_eq!(settings, Settings::default());
+                assert!(history.entries.is_empty());
+                assert!(accounts.is_empty());
+                assert_eq!(active, None);
+                assert!(cache.is_none());
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        // Let the spawned task finish and drop its clone of the runtime before the test does.
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

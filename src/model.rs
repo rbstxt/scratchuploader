@@ -72,12 +72,9 @@ impl AccountIndex {
         {
             existing.user_id = meta.user_id;
             existing.auth = meta.auth;
-            if existing.username != meta.username {
-                existing.username = meta.username;
-            }
-        } else {
-            self.accounts.push(meta);
+            return;
         }
+        self.accounts.push(meta);
     }
 
     pub fn remove(&mut self, username: &str) -> bool {
@@ -150,24 +147,35 @@ pub fn visible_projects<'a>(
         })
         .collect();
     out.sort_by(|a, b| {
-        let ord = match sort {
-            SortKey::Modified => cmp_opt_date(&a.modified_at, &b.modified_at),
-            SortKey::Title => cmp_title(&a.title, &b.title),
-            SortKey::Id => a.id.cmp(&b.id),
-            SortKey::Views => a.view_count.cmp(&b.view_count),
+        let missing = if sort == SortKey::Modified {
+            match (a.modified_at.is_some(), b.modified_at.is_some()) {
+                // Missing dates stay last regardless of direction.
+                (false, true) => Some(std::cmp::Ordering::Greater),
+                (true, false) => Some(std::cmp::Ordering::Less),
+                _ => None,
+            }
+        } else {
+            None
         };
-        let ord = if sort == SortKey::Modified && a.modified_at.is_none() && b.modified_at.is_some() {
-            // Missing dates stay last regardless of direction.
-            if asc { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less }
-        } else if sort == SortKey::Modified && a.modified_at.is_some() && b.modified_at.is_none() {
-            if asc { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
-        } else if asc {
+        let ord = if let Some(ord) = missing {
             ord
         } else {
-            ord.reverse()
+            let ord = match sort {
+                SortKey::Modified => cmp_opt_date(&a.modified_at, &b.modified_at),
+                SortKey::Title => cmp_title(&a.title, &b.title),
+                SortKey::Id => a.id.cmp(&b.id),
+                SortKey::Views => a.view_count.cmp(&b.view_count),
+            };
+            if asc { ord } else { ord.reverse() }
         };
         // Stable tiebreak on id keeps ordering deterministic for equal keys.
-        ord.then_with(|| if asc { a.id.cmp(&b.id) } else { b.id.cmp(&a.id) })
+        ord.then_with(|| {
+            if asc {
+                a.id.cmp(&b.id)
+            } else {
+                b.id.cmp(&a.id)
+            }
+        })
     });
     out
 }
@@ -392,7 +400,12 @@ pub struct HistoryFile {
 /// Format an ISO-8601 UTC timestamp for compact UI display: "2026-12-15 14:03".
 pub fn format_iso_short(iso: &str) -> String {
     let bytes = iso.as_bytes();
-    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && (bytes[10] == b'T' || bytes[10] == b' ') {
+    if bytes.len() >= 16
+        && bytes.is_ascii()
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && (bytes[10] == b'T' || bytes[10] == b' ')
+    {
         format!("{} {}", &iso[0..10], &iso[11..16])
     } else {
         iso.to_string()
@@ -407,10 +420,12 @@ pub fn relative_time(iso: &str, now_ms: i64, lang: Lang) -> String {
     let diff_s = ((now_ms - ts) / 1000).max(0);
     match diff_s {
         0..60 => crate::i18n::t(lang, "time.just_now").to_string(),
-        60..3600 => crate::i18n::t(lang, "time.minutes_ago")
-            .replace("{n}", &(diff_s / 60).to_string()),
-        3600..86400 => crate::i18n::t(lang, "time.hours_ago")
-            .replace("{n}", &(diff_s / 3600).to_string()),
+        60..3600 => {
+            crate::i18n::t(lang, "time.minutes_ago").replace("{n}", &(diff_s / 60).to_string())
+        }
+        3600..86400 => {
+            crate::i18n::t(lang, "time.hours_ago").replace("{n}", &(diff_s / 3600).to_string())
+        }
         _ => {
             let days = diff_s / 86400;
             if days < 30 {
@@ -457,8 +472,14 @@ mod tests {
             p(101, "Space Race", true, None, 3),
             p(202, "Ocean Quiz", false, None, 9),
         ];
-        assert_eq!(visible_projects(&items, "space", SortKey::Id, true).len(), 1);
-        assert_eq!(visible_projects(&items, "OCEAN", SortKey::Id, true)[0].id, 202);
+        assert_eq!(
+            visible_projects(&items, "space", SortKey::Id, true).len(),
+            1
+        );
+        assert_eq!(
+            visible_projects(&items, "OCEAN", SortKey::Id, true)[0].id,
+            202
+        );
         assert_eq!(visible_projects(&items, "10", SortKey::Id, true)[0].id, 101);
         assert!(visible_projects(&items, "zzz", SortKey::Id, true).is_empty());
     }
@@ -496,7 +517,10 @@ mod tests {
     #[test]
     fn cache_round_trip_preserves_projects() {
         let mut tabs = BTreeMap::new();
-        tabs.insert(ProjectKind::Shared, vec![p(7, "Hello", true, Some("2025-02-02T10:00:00.000Z"), 12)]);
+        tabs.insert(
+            ProjectKind::Shared,
+            vec![p(7, "Hello", true, Some("2025-02-02T10:00:00.000Z"), 12)],
+        );
         tabs.insert(ProjectKind::Trashed, vec![p(8, "Bye", false, None, 0)]);
         let file = CacheFile::from_tabs("alice", "2025-02-02T10:00:00.000Z", &tabs);
         let json = serde_json::to_string(&file).unwrap();
@@ -510,11 +534,26 @@ mod tests {
     #[test]
     fn account_index_upsert_and_remove() {
         let mut idx = AccountIndex::default();
-        idx.upsert(AccountMeta { username: "Alice".into(), user_id: 1, auth: AuthKind::Password, added_at: 1 });
-        idx.upsert(AccountMeta { username: "alice".into(), user_id: 2, auth: AuthKind::Session, added_at: 2 });
+        idx.upsert(AccountMeta {
+            username: "Alice".into(),
+            user_id: 1,
+            auth: AuthKind::Password,
+            added_at: 1,
+        });
+        idx.upsert(AccountMeta {
+            username: "alice".into(),
+            user_id: 2,
+            auth: AuthKind::Session,
+            added_at: 2,
+        });
         assert_eq!(idx.accounts.len(), 1);
         assert_eq!(idx.accounts[0].user_id, 2);
-        idx.upsert(AccountMeta { username: "bob".into(), user_id: 3, auth: AuthKind::Session, added_at: 3 });
+        idx.upsert(AccountMeta {
+            username: "bob".into(),
+            user_id: 3,
+            auth: AuthKind::Session,
+            added_at: 3,
+        });
         idx.active = Some("bob".into());
         assert!(idx.remove("BOB"));
         assert_eq!(idx.active.as_deref(), Some("Alice"));
@@ -523,8 +562,15 @@ mod tests {
 
     #[test]
     fn iso_short_format() {
-        assert_eq!(format_iso_short("2026-12-15T14:03:22.123Z"), "2026-12-15 14:03");
+        assert_eq!(
+            format_iso_short("2026-12-15T14:03:22.123Z"),
+            "2026-12-15 14:03"
+        );
         assert_eq!(format_iso_short("n/a"), "n/a");
+        assert_eq!(
+            format_iso_short("あいうえおかきくけこ"),
+            "あいうえおかきくけこ"
+        );
     }
 
     #[test]

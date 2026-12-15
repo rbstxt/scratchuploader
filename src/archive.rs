@@ -96,7 +96,8 @@ pub fn sanitize_title(title: &str) -> String {
         if out.chars().count() >= 64 {
             break;
         }
-        let is_bad = ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+        let is_bad =
+            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
         let ch = if is_bad { ' ' } else { ch };
         if ch == ' ' {
             if last_space || out.is_empty() {
@@ -128,7 +129,11 @@ fn zip_options() -> SimpleFileOptions {
 }
 
 /// Build the complete export ZIP in memory.
-pub fn build_export_zip(items: &[ExportItem], account: &str, exported_at: &str) -> Result<Vec<u8>, String> {
+pub fn build_export_zip(
+    items: &[ExportItem],
+    account: &str,
+    exported_at: &str,
+) -> Result<Vec<u8>, String> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let mut meta_projects = Vec::with_capacity(items.len());
     let mut used: HashMap<String, usize> = HashMap::new();
@@ -163,14 +168,17 @@ pub fn build_export_zip(items: &[ExportItem], account: &str, exported_at: &str) 
         account: account.to_string(),
         projects: meta_projects,
     };
-    let meta_json = serde_json::to_vec_pretty(&meta).map_err(|e| format!("meta.json を作成できません: {e}"))?;
+    let meta_json =
+        serde_json::to_vec_pretty(&meta).map_err(|e| format!("meta.json を作成できません: {e}"))?;
     writer
         .start_file("meta.json", zip_options())
         .map_err(|e| format!("ZIP を作成できません: {e}"))?;
     writer
         .write_all(&meta_json)
         .map_err(|e| format!("ZIP に書き込めません: {e}"))?;
-    let cursor = writer.finish().map_err(|e| format!("ZIP を完了できません: {e}"))?;
+    let cursor = writer
+        .finish()
+        .map_err(|e| format!("ZIP を完了できません: {e}"))?;
     Ok(cursor.into_inner())
 }
 
@@ -196,7 +204,9 @@ pub fn validate_sb3(bytes: &[u8]) -> Result<Sb3Summary, String> {
     if !has_stage {
         return Err("ステージが見つかりません / no stage target".to_string());
     }
-    Ok(Sb3Summary { target_count: targets.len() })
+    Ok(Sb3Summary {
+        target_count: targets.len(),
+    })
 }
 
 fn is_ignored_entry(name: &str) -> bool {
@@ -233,7 +243,11 @@ pub fn parse_import_file(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
     match ext.as_str() {
         "sb3" => {
             let title = file_stem_lossy(file_name);
-            let title = if title.is_empty() { "project".to_string() } else { title };
+            let title = if title.is_empty() {
+                "project".to_string()
+            } else {
+                title
+            };
             match validate_sb3(bytes) {
                 Ok(_) => vec![RawCandidate {
                     source_name: file_name.to_string(),
@@ -277,6 +291,9 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
     let mut out = Vec::new();
     let mut saw_sb3 = false;
     for i in 0..archive.len() {
+        if out.len() >= MAX_IMPORT_CANDIDATES {
+            break;
+        }
         let (name, data): (String, Result<Vec<u8>, String>) = {
             let entry = match archive.by_index(i) {
                 Ok(e) => e,
@@ -287,20 +304,29 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
                 continue;
             }
             if entry.size() as usize > MAX_SB3_BYTES {
-                (name, Err("ファイルが大きすぎます / file is too large".to_string()))
+                (
+                    name,
+                    Err("ファイルが大きすぎます / file is too large".to_string()),
+                )
             } else {
                 let mut data = Vec::with_capacity(entry.size() as usize);
-                match entry.take((MAX_SB3_BYTES + 1) as u64).read_to_end(&mut data) {
+                match entry
+                    .take((MAX_SB3_BYTES + 1) as u64)
+                    .read_to_end(&mut data)
+                {
                     Ok(_) if data.len() <= MAX_SB3_BYTES => (name, Ok(data)),
-                    Ok(_) => (name, Err("ファイルが大きすぎます / file is too large".to_string())),
-                    Err(e) => (name, Err(format!("ZIP を展開できません / unzip failed: {e}"))),
+                    Ok(_) => (
+                        name,
+                        Err("ファイルが大きすぎます / file is too large".to_string()),
+                    ),
+                    Err(e) => (
+                        name,
+                        Err(format!("ZIP を展開できません / unzip failed: {e}")),
+                    ),
                 }
             }
         };
         saw_sb3 = true;
-        if out.len() >= MAX_IMPORT_CANDIDATES {
-            break;
-        }
         let base = name.rsplit('/').next().unwrap_or(&name);
         let meta_hit = meta_by_file.get(&name).or_else(|| meta_by_file.get(base));
         let fallback_title = file_stem_lossy(base);
@@ -379,7 +405,10 @@ mod tests {
 
     #[test]
     fn sanitize_strips_path_and_reserved_characters() {
-        assert_eq!(sanitize_title("a/b\\c:d*e?f\"g<h>i|j"), "a b c d e f g h i j");
+        assert_eq!(
+            sanitize_title("a/b\\c:d*e?f\"g<h>i|j"),
+            "a b c d e f g h i j"
+        );
         assert_eq!(sanitize_title("  hello   world.  "), "hello world");
         assert_eq!(sanitize_title("///"), "project");
         assert_eq!(sanitize_title(""), "project");
@@ -392,7 +421,10 @@ mod tests {
         let sb3 = make_sb3("Sprite1");
         assert_eq!(validate_sb3(&sb3).unwrap().target_count, 2);
         assert!(validate_sb3(b"not a zip").is_err());
-        let no_stage = make_zip(&[("project.json", br#"{"targets":[{"isStage":false,"name":"S"}]}"#)]);
+        let no_stage = make_zip(&[(
+            "project.json",
+            br#"{"targets":[{"isStage":false,"name":"S"}]}"#,
+        )]);
         assert!(validate_sb3(&no_stage).is_err());
         let missing = make_zip(&[("other.txt", b"hi")]);
         assert!(validate_sb3(&missing).is_err());
@@ -403,8 +435,20 @@ mod tests {
         let a = make_sb3("SpriteA");
         let b = make_sb3("SpriteB");
         let items = vec![
-            ExportItem { id: 123, title: "My / Cool: Project".into(), shared: true, trashed: false, bytes: a.clone() },
-            ExportItem { id: 456, title: "Second".into(), shared: false, trashed: false, bytes: b.clone() },
+            ExportItem {
+                id: 123,
+                title: "My / Cool: Project".into(),
+                shared: true,
+                trashed: false,
+                bytes: a.clone(),
+            },
+            ExportItem {
+                id: 456,
+                title: "Second".into(),
+                shared: false,
+                trashed: false,
+                bytes: b.clone(),
+            },
         ];
         let zip = build_export_zip(&items, "alice", "2026-12-15T00:00:00.000Z").unwrap();
         let meta = read_export_meta(&zip).unwrap();
@@ -476,8 +520,20 @@ mod tests {
     fn duplicate_export_names_stay_unique() {
         let sb3 = make_sb3("S");
         let items = vec![
-            ExportItem { id: 1, title: "Same".into(), shared: false, trashed: false, bytes: sb3.clone() },
-            ExportItem { id: 1, title: "Same".into(), shared: false, trashed: false, bytes: sb3.clone() },
+            ExportItem {
+                id: 1,
+                title: "Same".into(),
+                shared: false,
+                trashed: false,
+                bytes: sb3.clone(),
+            },
+            ExportItem {
+                id: 1,
+                title: "Same".into(),
+                shared: false,
+                trashed: false,
+                bytes: sb3.clone(),
+            },
         ];
         let zip = build_export_zip(&items, "bob", "t").unwrap();
         let meta = read_export_meta(&zip).unwrap();

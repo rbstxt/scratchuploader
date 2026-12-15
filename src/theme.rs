@@ -1,8 +1,8 @@
 //! ScratchUploder's own visual language: warm neutral surfaces, a Scratch-orange accent for
 //! selection and identity, and high-contrast monochrome primary actions.
 
-use rune::color;
 use rune::Color;
+use rune::color;
 
 fn hx(hex: &str) -> Color {
     color::hex(hex).expect("palette colours are valid hex literals")
@@ -90,8 +90,18 @@ impl Palette {
                 info: hx("#6FA2FF"),
                 info_text: hx("#9DBEFF"),
                 info_soft: hx("#1A2438"),
-                overlay: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.62 },
-                shadow: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 },
+                overlay: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.62,
+                },
+                shadow: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.55,
+                },
                 dark: true,
             }
         } else {
@@ -127,8 +137,18 @@ impl Palette {
                 info: hx("#2F6FED"),
                 info_text: hx("#2356BF"),
                 info_soft: hx("#EAF1FE"),
-                overlay: Color { r: 0.05, g: 0.07, b: 0.09, a: 0.42 },
-                shadow: Color { r: 0.05, g: 0.07, b: 0.09, a: 0.18 },
+                overlay: Color {
+                    r: 0.05,
+                    g: 0.07,
+                    b: 0.09,
+                    a: 0.42,
+                },
+                shadow: Color {
+                    r: 0.05,
+                    g: 0.07,
+                    b: 0.09,
+                    a: 0.18,
+                },
                 dark: false,
             }
         }

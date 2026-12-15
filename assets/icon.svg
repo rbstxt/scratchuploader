@@ -1,4 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#059669"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">S</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ScratchUploder">
+  <title>ScratchUploder</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFA23A"/>
+      <stop offset="1" stop-color="#FF6A00"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="18" y="16" width="34" height="26" rx="5" fill="#FFFFFF" opacity="0.35"/>
+  <rect x="12" y="22" width="40" height="28" rx="6" fill="#FFFFFF"/>
+  <path d="M32 26.5 L40 34.5 H35.5 V43 H28.5 V34.5 H24 Z" fill="#FF7A00"/>
+  <rect x="21" y="45.5" width="22" height="1.5" rx="0.75" fill="#FF7A00" opacity="0.55"/>
 </svg>

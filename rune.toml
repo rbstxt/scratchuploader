@@ -1,0 +1,4 @@
+[dev]
+patch = ["src/view/**/*.rs", "src/app.rs", "src/backend.rs"]
+features = []
+bin = "scratchuploader"

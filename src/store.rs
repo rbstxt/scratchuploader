@@ -26,7 +26,9 @@ pub struct Store {
 impl Store {
     /// The real per-user folders, preferring `RUNE_DIRS_ROOT` when set (Rune's AppDirs).
     pub fn system() -> Self {
-        Self { dirs: AppDirs::new(APP_ID) }
+        Self {
+            dirs: AppDirs::new(APP_ID),
+        }
     }
 
     pub fn at(dirs: AppDirs) -> Self {
@@ -35,7 +37,9 @@ impl Store {
 
     /// Explicit directories, handy for tests and for a custom data location.
     pub fn rooted(root: impl Into<PathBuf>) -> Self {
-        Self { dirs: Some(AppDirs::rooted(root, APP_ID)) }
+        Self {
+            dirs: Some(AppDirs::rooted(root, APP_ID)),
+        }
     }
 
     pub fn dirs(&self) -> Option<&AppDirs> {
@@ -55,15 +59,19 @@ impl Store {
     }
 
     fn cache_path(&self, username: &str) -> Option<PathBuf> {
-        self.dirs
-            .as_ref()
-            .map(|d| d.cache().join("accounts").join(format!("{}.json", user_key(username))))
+        self.dirs.as_ref().map(|d| {
+            d.cache()
+                .join("accounts")
+                .join(format!("{}.json", user_key(username)))
+        })
     }
 
     pub fn thumb_path(&self, project_id: u64) -> Option<PathBuf> {
-        self.dirs
-            .as_ref()
-            .map(|d| d.cache().join("thumbnails").join(format!("{project_id}.png")))
+        self.dirs.as_ref().map(|d| {
+            d.cache()
+                .join("thumbnails")
+                .join(format!("{project_id}.png"))
+        })
     }
 
     pub fn load_settings(&self) -> Settings {
@@ -159,7 +167,13 @@ pub fn user_key(username: &str) -> String {
         .trim()
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -177,7 +191,9 @@ fn tmp_sibling(path: &Path) -> PathBuf {
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
     }
     let tmp = tmp_sibling(path);
     let write = || -> std::io::Result<()> {
@@ -203,7 +219,11 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), 
 }
 
 /// Decode a cached PNG thumbnail into RGB A pixels for Rune's `Pixels` texture, at card size.
-pub fn decode_thumbnail_png(png: &[u8], max_w: u32, max_h: u32) -> Result<(u32, u32, Vec<u8>), String> {
+pub fn decode_thumbnail_png(
+    png: &[u8],
+    max_w: u32,
+    max_h: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(png).map_err(|e| format!("decode thumbnail: {e}"))?;
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
@@ -221,7 +241,7 @@ pub fn decode_thumbnail_png(png: &[u8], max_w: u32, max_h: u32) -> Result<(u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AccountMeta, AuthKind, Project, PROJECT_KINDS};
+    use crate::model::{AccountMeta, AuthKind, PROJECT_KINDS, Project};
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicU64;
 
@@ -238,7 +258,12 @@ mod tests {
     }
 
     fn p(id: u64, title: &str) -> Project {
-        Project { id, title: title.to_string(), public: true, ..Project::default() }
+        Project {
+            id,
+            title: title.to_string(),
+            public: true,
+            ..Project::default()
+        }
     }
 
     #[test]
@@ -258,7 +283,12 @@ mod tests {
     fn accounts_roundtrip() {
         let (store, root) = temp_store();
         let mut idx = AccountIndex::default();
-        idx.upsert(AccountMeta { username: "Alice".into(), user_id: 7, auth: AuthKind::Password, added_at: 10 });
+        idx.upsert(AccountMeta {
+            username: "Alice".into(),
+            user_id: 7,
+            auth: AuthKind::Password,
+            added_at: 10,
+        });
         idx.active = Some("Alice".into());
         store.save_accounts(&idx).unwrap();
         assert_eq!(store.load_accounts(), idx);
@@ -272,9 +302,15 @@ mod tests {
         for k in PROJECT_KINDS {
             tabs.insert(k, Vec::new());
         }
-        tabs.get_mut(&ProjectKind::Shared).unwrap().push(p(1, "One"));
-        tabs.get_mut(&ProjectKind::Trashed).unwrap().push(p(2, "Two"));
-        store.save_cache("Alice", "2026-01-01T00:00:00.000Z", &tabs).unwrap();
+        tabs.get_mut(&ProjectKind::Shared)
+            .unwrap()
+            .push(p(1, "One"));
+        tabs.get_mut(&ProjectKind::Trashed)
+            .unwrap()
+            .push(p(2, "Two"));
+        store
+            .save_cache("Alice", "2026-01-01T00:00:00.000Z", &tabs)
+            .unwrap();
         let cache = store.load_cache("alice").unwrap();
         assert_eq!(cache.username, "Alice");
         assert_eq!(cache.tabs.len(), 4);
@@ -334,7 +370,7 @@ mod tests {
     #[test]
     fn user_key_is_safe() {
         assert_eq!(user_key("Alice_01-x"), "alice_01-x");
-        assert_eq!(user_key(" ../evil "), "____evil");
+        assert_eq!(user_key(" ../evil "), "___evil");
     }
 
     #[test]
