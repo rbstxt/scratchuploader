@@ -1,5 +1,6 @@
 //! Async Scratch API client.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -12,9 +13,12 @@ use serde_json::{Value, json};
 
 use crate::error::{Result, ScapiError};
 use crate::project::{MetadataPatch, Project, ProjectKind};
+use crate::sb3::{self, UnpackedSb3};
 use crate::session::{AccountSession, SessionInfo, decode_session_id};
 
 const USER_AGENT_VALUE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.142 Safari/537.36";
+/// How many asset requests run at the same time during a download or upload.
+const ASSET_CONCURRENCY: usize = 8;
 const LOGIN_COOKIE: &str = "scratchcsrftoken=a; scratchlanguage=en";
 
 /// Base URLs used by the Scratch API client.
@@ -28,6 +32,8 @@ pub struct ScratchEndpoints {
     pub projects: String,
     /// Uploads base URL (default `https://uploads.scratch.mit.edu`).
     pub uploads: String,
+    /// Asset server base URL for costumes and sounds (default `https://assets.scratch.mit.edu`).
+    pub assets: String,
 }
 
 impl Default for ScratchEndpoints {
@@ -37,6 +43,7 @@ impl Default for ScratchEndpoints {
             api: "https://api.scratch.mit.edu".to_string(),
             projects: "https://projects.scratch.mit.edu".to_string(),
             uploads: "https://uploads.scratch.mit.edu".to_string(),
+            assets: "https://assets.scratch.mit.edu".to_string(),
         }
     }
 }
@@ -291,8 +298,8 @@ impl ScratchClient {
         Ok(bytes.to_vec())
     }
 
-    /// Downloads a project's sb3 bytes, retrying with a `project_token` if needed.
-    pub async fn download_project(&self, project_id: u64) -> Result<Vec<u8>> {
+    /// Downloads a project's `project.json`, retrying with a `project_token` if needed.
+    pub async fn fetch_project_json(&self, project_id: u64) -> Result<Vec<u8>> {
         let url = format!(
             "{}/{}",
             self.endpoints.projects.trim_end_matches('/'),
@@ -352,8 +359,146 @@ impl ScratchClient {
         Ok(bytes.to_vec())
     }
 
-    /// Uploads sb3 bytes to an existing project id.
+    /// Downloads one costume or sound file from the asset server by its `md5ext`.
+    pub async fn fetch_asset(&self, md5ext: &str) -> Result<Vec<u8>> {
+        if !sb3::is_valid_md5ext(md5ext) {
+            return Err(ScapiError::InvalidProject(format!(
+                "invalid asset name: {md5ext}"
+            )));
+        }
+        let url = format!(
+            "{}/internalapi/asset/{}/get/",
+            self.endpoints.assets.trim_end_matches('/'),
+            md5ext
+        );
+        let response = self
+            .http
+            .get(&url)
+            .headers(self.headers(false, None))
+            .send()
+            .await
+            .map_err(network_error)?;
+        let response = check_response(response).await?;
+        let bytes = response.bytes().await.map_err(network_error)?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Uploads one costume or sound file to the asset server under its `md5ext`.
+    ///
+    /// The server checks that the MD5 in the name matches the contents.
+    pub async fn upload_asset(&self, md5ext: &str, data: &[u8]) -> Result<()> {
+        if !sb3::is_valid_md5ext(md5ext) {
+            return Err(ScapiError::InvalidProject(format!(
+                "invalid asset name: {md5ext}"
+            )));
+        }
+        let url = format!("{}/{}", self.endpoints.assets.trim_end_matches('/'), md5ext);
+        let response = self
+            .http
+            .post(&url)
+            .headers(self.headers(true, None))
+            .body(data.to_vec())
+            .send()
+            .await
+            .map_err(network_error)?;
+        let response = check_response(response).await?;
+        let body = response.text().await.unwrap_or_default();
+        if let Ok(value) = serde_json::from_str::<Value>(&body)
+            && let Some(status) = value.get("status").and_then(Value::as_str)
+            && !status.eq_ignore_ascii_case("ok")
+        {
+            return Err(ScapiError::InvalidResponse(format!(
+                "asset upload for {md5ext} returned status {status}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Downloads a project as `.sb3` bytes.
+    ///
+    /// The project server only holds `project.json`, so this also fetches every
+    /// costume and sound from the asset server and packs them into an archive.
+    /// Scratch 2.0 projects are reported as [`ScapiError::InvalidProject`].
+    pub async fn download_project(&self, project_id: u64) -> Result<Vec<u8>> {
+        let project_json = self.fetch_project_json(project_id).await?;
+        if sb3::looks_like_zip(&project_json) {
+            return Ok(project_json);
+        }
+        let project: Value = serde_json::from_slice(&project_json)
+            .map_err(|e| ScapiError::InvalidResponse(format!("invalid project.json: {e}")))?;
+        if !sb3::is_scratch3(&project) {
+            return Err(ScapiError::InvalidProject(
+                "Scratch 2.0 projects can't be exported yet; open and save it once in Scratch 3.0"
+                    .into(),
+            ));
+        }
+        let names = sb3::asset_md5exts(&project)?;
+        let fetched = self
+            .run_asset_jobs(names, |client, name| async move {
+                let data = client.fetch_asset(&name).await?;
+                Ok((name, data))
+            })
+            .await?;
+        let assets: BTreeMap<String, Vec<u8>> = fetched.into_iter().collect();
+        sb3::pack_sb3(&project_json, &assets)
+    }
+
+    /// Uploads every asset of an unpacked project to the asset server.
+    async fn upload_assets(&self, unpacked: &UnpackedSb3) -> Result<()> {
+        let jobs: Vec<(String, Vec<u8>)> = unpacked
+            .assets
+            .iter()
+            .map(|(name, data)| (name.clone(), data.clone()))
+            .collect();
+        self.run_asset_jobs(jobs, |client, (name, data)| async move {
+            client.upload_asset(&name, &data).await
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Runs asset requests with bounded concurrency and stops at the first error.
+    async fn run_asset_jobs<I, O, F, Fut>(&self, items: Vec<I>, job: F) -> Result<Vec<O>>
+    where
+        I: Send + 'static,
+        O: Send + 'static,
+        F: Fn(ScratchClient, I) -> Fut,
+        Fut: std::future::Future<Output = Result<O>> + Send + 'static,
+    {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(ASSET_CONCURRENCY));
+        let mut set = tokio::task::JoinSet::new();
+        for item in items {
+            let permit = semaphore.clone();
+            let fut = job(self.clone(), item);
+            set.spawn(async move {
+                let _permit = permit.acquire_owned().await;
+                fut.await
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(Ok(value)) => out.push(value),
+                Ok(Err(err)) => {
+                    set.abort_all();
+                    return Err(err);
+                }
+                Err(err) => {
+                    set.abort_all();
+                    return Err(ScapiError::Io(format!("asset task failed: {err}")));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Uploads `.sb3` bytes to an existing project id.
+    ///
+    /// Sends each costume and sound to the asset server first, then replaces
+    /// the project's `project.json`.
     pub async fn upload_project(&self, project_id: u64, sb3: &[u8]) -> Result<()> {
+        let unpacked = sb3::unpack_sb3(sb3)?;
+        self.upload_assets(&unpacked).await?;
         let url = format!(
             "{}/{}",
             self.endpoints.projects.trim_end_matches('/'),
@@ -363,16 +508,21 @@ impl ScratchClient {
             .http
             .put(&url)
             .headers(self.headers(true, None))
-            .header(CONTENT_TYPE, "application/zip")
-            .body(sb3.to_vec())
+            .header(CONTENT_TYPE, "application/json")
+            .body(unpacked.project_json())
             .send()
             .await
             .map_err(network_error)?;
         check_response(response).await.map(|_| ())
     }
 
-    /// Creates a new project from sb3 bytes and returns its project id.
+    /// Creates a new project from `.sb3` bytes and returns its project id.
+    ///
+    /// Sends each costume and sound to the asset server first, then posts the
+    /// project's `project.json` to create it.
     pub async fn create_project(&self, title: &str, sb3: &[u8]) -> Result<u64> {
+        let unpacked = sb3::unpack_sb3(sb3)?;
+        self.upload_assets(&unpacked).await?;
         let url = format!(
             "{}/?is_remix=0&title={}",
             self.endpoints.projects.trim_end_matches('/'),
@@ -382,8 +532,8 @@ impl ScratchClient {
             .http
             .post(&url)
             .headers(self.headers(true, None))
-            .header(CONTENT_TYPE, "application/zip")
-            .body(sb3.to_vec())
+            .header(CONTENT_TYPE, "application/json")
+            .body(unpacked.project_json())
             .send()
             .await
             .map_err(network_error)?;

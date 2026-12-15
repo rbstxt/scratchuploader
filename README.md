@@ -46,7 +46,7 @@ UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒
 ## アーキテクチャ
 
 - **ルートクレート `scratchuploader`**: Rune 製の UI（`src/`）。状態管理、ビュー、アーカイブ処理、ローカルストアを含みます。
-- **`crates/scapi`**: [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi) の Rust ポート。認証、作品一覧、ダウンロード / アップロード / 新規作成、共有・非共有、ゴミ箱・復元・完全削除、メタデータ更新、サムネイル取得を担当します。HTTP は `reqwest` + `rustls` を使用し、`wiremock` によるリクエスト形状のテストを備えています。
+- **`crates/scapi`**: [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi) の Rust ポート。認証、作品一覧、ダウンロード / アップロード / 新規作成、共有・非共有、ゴミ箱・復元・完全削除、メタデータ更新、サムネイル取得を担当します。プロジェクトサーバーは project.json だけを持ち、コスチュームと音は別のアセットサーバーにあるため、`.sb3` の書き出しでは project.json と各アセットを取得して ZIP にまとめ、アップロードでは各アセットを先に送ってから project.json を保存します（`crates/scapi/src/sb3.rs`）。HTTP は `reqwest` + `rustls` を使用し、`wiremock` によるリクエスト形状のテストを備えています。
 - **非同期処理**: ネットワーク・ディスク I/O・資格情報ストア・アーカイブ生成はバックエンド側の tokio ランタイムで実行し、UI スレッドは `AppHandle::update` 経由のイベント更新だけを行います。
 - **保存場所**: Rune の `dirs::AppDirs`（アプリ ID `com.scratchuploader.app`）配下のデータ / キャッシュ / 設定ディレクトリに JSON ファイルやサムネイルを保存します。
 - **デザインシステム**: [Rune](https://github.com/anomalyco/rune) の `rune-kit`（`default-features = false`）と `rune-theme-opencode` を直接利用しています。カラートークン・コンポーネントは OpenCode ブランドガイドライン（単一のニュートラルグレースケール、ink プライマリボタン、選択・フォーカスに link-blue アクセント）に従い、[Hex](https://github.com/anomalyco/hex) のデザインシステム（サイドバー＋浮き上がったパネル、リスト / 詳細の分割、静止時は隠れるスクロールバー）を参考にしています。ダークテーマには控えめな ember のアンビエントグラデーションを重ねています。
@@ -101,6 +101,7 @@ Snapshots ジョブ（Ubuntu）では、ソフトウェア Vulkan の Lavapipe�
 
 ## 既知の制限と注意
 
+- **Scratch 2.0 の作品**: 書き出しは Scratch 3.0 形式（`targets` を持つ project.json）の作品のみ対応です。2.0 時代のまま保存されていない作品は、Scratch で一度開いて保存してから書き出してください。
 - **完全削除は best-effort**: Scratch の旧 Web エンドポイントを利用しているため、サーバー側のポリシー変更により失敗または無視されることがあります。
 - **実アカウントでのテスト**: 実アカウントを使った認証付きの手動テストは未実施です。CI は `wiremock` によるリクエスト形状の検証、ユニットテスト、ヘッドレス描画までを対象としています。
 - **トースト表示**: モーダル表示中にトーストが重なる場合があります（軽微な表示上の問題）。

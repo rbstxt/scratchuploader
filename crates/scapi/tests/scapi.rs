@@ -19,7 +19,8 @@ fn endpoints_for(server: &MockServer) -> ScratchEndpoints {
         site: uri.clone(),
         api: uri.clone(),
         projects: uri.clone(),
-        uploads: uri,
+        uploads: uri.clone(),
+        assets: uri,
     }
 }
 
@@ -423,6 +424,77 @@ async fn list_projects_page_non_array_is_invalid_response() {
     assert!(matches!(err, ScapiError::InvalidResponse(_)));
 }
 
+const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+const WAV: &[u8] = b"RIFF....WAVEfmt ";
+
+fn md5ext(data: &[u8], ext: &str) -> String {
+    format!("{:x}.{ext}", md5::compute(data))
+}
+
+fn demo_project_json() -> serde_json::Value {
+    let svg = md5ext(SVG, "svg");
+    let wav = md5ext(WAV, "wav");
+    json!({
+        "targets": [
+            {
+                "isStage": true,
+                "name": "Stage",
+                "costumes": [{"name": "backdrop1", "assetId": &svg[..32], "md5ext": svg, "dataFormat": "svg"}],
+                "sounds": [{"name": "pop", "assetId": &wav[..32], "md5ext": wav, "dataFormat": "wav"}]
+            },
+            {
+                "isStage": false,
+                "name": "Sprite1",
+                "costumes": [{"name": "same", "assetId": &svg[..32], "md5ext": svg, "dataFormat": "svg"}],
+                "sounds": []
+            }
+        ],
+        "meta": {"semver": "3.0.0"}
+    })
+}
+
+fn demo_sb3() -> Vec<u8> {
+    let mut assets = std::collections::BTreeMap::new();
+    assets.insert(md5ext(SVG, "svg"), SVG.to_vec());
+    assets.insert(md5ext(WAV, "wav"), WAV.to_vec());
+    scapi::sb3::pack_sb3(&serde_json::to_vec(&demo_project_json()).unwrap(), &assets).unwrap()
+}
+
+async fn mount_asset_gets(server: &MockServer) {
+    for (data, ext) in [(SVG, "svg"), (WAV, "wav")] {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/internalapi/asset/{}/get/",
+                md5ext(data, ext)
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(data.to_vec()))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+}
+
+async fn mount_asset_posts(server: &MockServer) {
+    for (data, ext) in [(SVG, "svg"), (WAV, "wav")] {
+        Mock::given(method("POST"))
+            .and(path(format!("/{}", md5ext(data, ext))))
+            .and(header("x-token", "tok123"))
+            .and(body_bytes(data.to_vec()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"})))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+}
+
+fn assert_is_demo_sb3(bytes: &[u8]) {
+    let unpacked = scapi::sb3::unpack_sb3(bytes).expect("valid sb3");
+    assert_eq!(unpacked.project, demo_project_json());
+    assert_eq!(unpacked.assets.len(), 2);
+    assert_eq!(unpacked.assets[&md5ext(SVG, "svg")], SVG);
+    assert_eq!(unpacked.assets[&md5ext(WAV, "wav")], WAV);
+}
+
 #[tokio::test]
 async fn download_project_falls_back_to_project_token() {
     let server = MockServer::start().await;
@@ -447,57 +519,135 @@ async fn download_project_falls_back_to_project_token() {
     Mock::given(method("GET"))
         .and(path("/555"))
         .and(query_param("token", "tok-555"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1u8, 2, 3, 4]))
+        .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
         .expect(1)
         .mount(&server)
         .await;
+    mount_asset_gets(&server).await;
 
     let client = ScratchClient::from_session(&test_session_id(), endpoints).unwrap();
     let data = client.download_project(555).await.unwrap();
-    assert_eq!(data, vec![1, 2, 3, 4]);
+    assert_is_demo_sb3(&data);
 }
 
 #[tokio::test]
-async fn download_project_direct_success() {
+async fn download_project_assembles_sb3_from_project_json_and_assets() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/88"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![9u8, 8, 7]))
+        .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
         .expect(1)
         .mount(&server)
         .await;
+    mount_asset_gets(&server).await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    assert_eq!(client.download_project(88).await.unwrap(), vec![9, 8, 7]);
+    assert_is_demo_sb3(&client.download_project(88).await.unwrap());
 }
 
 #[tokio::test]
-async fn upload_project_put_path_content_type_and_body() {
+async fn download_project_passes_through_zip_payload() {
     let server = MockServer::start().await;
-    let payload = b"PK\x03\x04fake-sb3".to_vec();
-    Mock::given(method("PUT"))
-        .and(path("/456"))
-        .and(header("content-type", "application/zip"))
-        .and(header("x-token", "tok123"))
-        .and(body_bytes(payload.clone()))
-        .respond_with(ResponseTemplate::new(200))
+    let sb3 = demo_sb3();
+    Mock::given(method("GET"))
+        .and(path("/89"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(sb3.clone()))
         .expect(1)
         .mount(&server)
         .await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    client.upload_project(456, &payload).await.unwrap();
+    assert_eq!(client.download_project(89).await.unwrap(), sb3);
+}
+
+#[tokio::test]
+async fn download_project_rejects_scratch2_and_missing_asset() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/90"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"objName": "Stage"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/91"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
+        .mount(&server)
+        .await;
+    // No asset mocks: the asset server answers 404.
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    assert!(matches!(
+        client.download_project(90).await,
+        Err(ScapiError::InvalidProject(_))
+    ));
+    assert!(matches!(
+        client.download_project(91).await,
+        Err(ScapiError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn upload_project_sends_assets_then_project_json() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    Mock::given(method("PUT"))
+        .and(path("/456"))
+        .and(header("content-type", "application/json"))
+        .and(header("x-token", "tok123"))
+        .and(body_json(demo_project_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    client.upload_project(456, &demo_sb3()).await.unwrap();
+
+    // project.json must be saved only after every asset is on the server.
+    let requests = server.received_requests().await.unwrap();
+    let put_index = requests.iter().position(|r| r.method == "PUT").unwrap();
+    let post_count = requests[..put_index]
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert_eq!(post_count, 2);
+}
+
+#[tokio::test]
+async fn upload_project_stops_when_an_asset_is_rejected() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad md5"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let err = client.upload_project(456, &demo_sb3()).await.unwrap_err();
+    assert!(matches!(err, ScapiError::Http { status: 400, .. }));
+}
+
+#[tokio::test]
+async fn upload_project_rejects_non_sb3_without_network() {
+    let server = MockServer::start().await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let err = client
+        .upload_project(1, b"PK\x03\x04fake-sb3")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ScapiError::InvalidProject(_)));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn create_project_parses_content_name_and_encodes_title() {
     let server = MockServer::start().await;
-    let payload = b"PK\x03\x04sb3".to_vec();
-
+    mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(query_param("is_remix", "0"))
         .and(query_param("title", "My Project: 1"))
-        .and(header("content-type", "application/zip"))
-        .and(body_bytes(payload.clone()))
+        .and(header("content-type", "application/json"))
+        .and(body_json(demo_project_json()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content-name": "987"})))
         .expect(1)
         .mount(&server)
@@ -505,7 +655,7 @@ async fn create_project_parses_content_name_and_encodes_title() {
 
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
     let id = client
-        .create_project("My Project: 1", &payload)
+        .create_project("My Project: 1", &demo_sb3())
         .await
         .unwrap();
     assert_eq!(id, 987);
@@ -525,6 +675,7 @@ async fn create_project_parses_content_name_and_encodes_title() {
 #[tokio::test]
 async fn create_project_accepts_numeric_content_name() {
     let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content-name": 321})))
@@ -532,7 +683,7 @@ async fn create_project_accepts_numeric_content_name() {
         .mount(&server)
         .await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    let id = client.create_project("Demo", b"zip").await.unwrap();
+    let id = client.create_project("Demo", &demo_sb3()).await.unwrap();
     assert_eq!(id, 321);
 }
 

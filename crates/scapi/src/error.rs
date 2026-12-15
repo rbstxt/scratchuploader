@@ -37,6 +37,9 @@ pub enum ScapiError {
     /// The server returned a response with an unexpected shape.
     #[error("invalid response: {0}")]
     InvalidResponse(String),
+    /// A project file or `project.json` is malformed or unsupported.
+    #[error("invalid project: {0}")]
+    InvalidProject(String),
     /// A local I/O error occurred.
     #[error("I/O error: {0}")]
     Io(String),

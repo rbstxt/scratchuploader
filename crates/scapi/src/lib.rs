@@ -3,6 +3,7 @@
 pub mod client;
 pub mod error;
 pub mod project;
+pub mod sb3;
 pub mod session;
 
 pub use client::{ScratchClient, ScratchEndpoints};
