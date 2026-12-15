@@ -89,11 +89,18 @@ jobs:
         with:
           shared-key: ubuntu-test
 
+      - name: Install software Vulkan (Lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+
       - name: Build app
         run: cargo build --bin scratchuploader
 
       - name: Render headless snapshots
         shell: bash
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
         run: |
           set -euo pipefail
           mkdir -p target/snaps
