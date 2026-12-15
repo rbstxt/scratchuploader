@@ -142,10 +142,12 @@ fn login_card(s: &State, p: Paint, lang: Lang) -> El {
                 ),
                 p,
             ))
-            .child(field_wrap(
-                t(lang, "login.password"),
+            .child(password_wrap(
+                s,
+                lang,
                 widgets::field(
                     secret_input(&s.login_password, type_::BODY)
+                        .revealed(s.login_password_revealed)
                         .key("login-password")
                         .label(t(lang, "login.password"))
                         .placeholder(t(lang, "login.password_placeholder"), p.faint())
@@ -383,6 +385,61 @@ fn field_wrap(label: &str, input: El, p: Paint) -> El {
         .w_full()
         .gap(5.0)
         .child(text(label.to_string()).font(DESCRIPTION).color(p.muted()))
+        .child(input)
+}
+
+/// The password field with a show/hide switch beside its label, so a typo can be checked
+/// before sending instead of after Scratch rejects it.
+fn password_wrap(s: &State, lang: Lang, input: El, p: Paint) -> El {
+    let revealed = s.login_password_revealed;
+    let toggle = row()
+        .key("login-password-reveal")
+        .role("button")
+        .label(t(
+            lang,
+            if revealed {
+                "login.password_hide"
+            } else {
+                "login.password_show"
+            },
+        ))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .gap(4.0)
+        .center_y()
+        .child(rune::icon(if revealed { ic::EYE_OFF } else { ic::EYE }, 13.0).color(p.muted()))
+        .child(
+            text(t(
+                lang,
+                if revealed {
+                    "login.password_hide"
+                } else {
+                    "login.password_show"
+                },
+            ))
+            .font(DESCRIPTION)
+            .color(p.muted()),
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.login_password_revealed = !s.login_password_revealed;
+            tx.instant();
+        });
+    col()
+        .w_full()
+        .gap(5.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(t(lang, "login.password").to_string())
+                        .font(DESCRIPTION)
+                        .color(p.muted())
+                        .grow(1.0),
+                )
+                .child(toggle),
+        )
         .child(input)
 }
 

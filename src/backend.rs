@@ -76,7 +76,8 @@ pub struct UploadResult {
     pub title: String,
     pub target: UploadTarget,
     pub project_id: Option<u64>,
-    pub error: Option<String>,
+    /// Kept typed so the dialog can explain the failure in the user's language.
+    pub error: Option<ScapiError>,
     pub auth: bool,
 }
 
@@ -351,7 +352,6 @@ impl Backend {
     }
 
     pub fn spawn_logout_remote(&self, session_id: String) {
-        let back = self.clone();
         self.spawn(async move {
             if let Ok(client) =
                 ScratchClient::from_session(&session_id, ScratchEndpoints::default())
@@ -874,7 +874,7 @@ impl Backend {
         });
     }
 
-    pub fn spawn_upload(&self, username: String, session_id: String, jobs: Vec<UploadJob>) {
+    pub fn spawn_upload(&self, _username: String, session_id: String, jobs: Vec<UploadJob>) {
         let back = self.clone();
         self.spawn(async move {
             let total = jobs.len();
@@ -888,8 +888,8 @@ impl Backend {
                             title: j.title,
                             target: j.target,
                             project_id: None,
-                            error: Some(err.to_string()),
-                            auth: false,
+                            error: Some(err.clone()),
+                            auth: err.is_auth_error(),
                         })
                         .collect();
                     back.send(AppEvent::UploadProgress {
@@ -917,7 +917,7 @@ impl Backend {
                         title: job.title,
                         target: job.target,
                         project_id: None,
-                        error: Some("session expired".to_string()),
+                        error: Some(ScapiError::Unauthorized("session expired".to_string())),
                         auth: true,
                     });
                     continue;
@@ -945,7 +945,7 @@ impl Backend {
                             title: job.title,
                             target: job.target,
                             project_id: None,
-                            error: Some(err.to_string()),
+                            error: Some(err),
                             auth: is_auth,
                         });
                     }

@@ -152,6 +152,8 @@ pub struct State {
     pub login_tab: LoginTab,
     pub login_username: TextEdit,
     pub login_password: SecretInput,
+    /// Whether the password field shows its characters (off again after each attempt).
+    pub login_password_revealed: bool,
     pub login_session: TextEdit,
     pub login_busy: bool,
     pub login_error: Option<String>,
@@ -220,6 +222,7 @@ impl State {
             login_tab: LoginTab::default(),
             login_username: TextEdit::new(String::new()),
             login_password: SecretInput::empty(),
+            login_password_revealed: false,
             login_session: TextEdit::new(String::new()),
             login_busy: false,
             login_error: None,
@@ -403,6 +406,7 @@ impl State {
             self.login_error = None;
             self.pending_relogin = None;
             self.login_password = SecretInput::empty();
+            self.login_password_revealed = false;
             tx.instant();
         }
     }
@@ -667,12 +671,91 @@ impl State {
         tx.instant();
     }
 
+    /// A row click: plain selects only that row, Shift extends from the anchor, and
+    /// Cmd (Ctrl off macOS) toggles the row, as in Finder and Explorer.
     pub fn click_project(&mut self, id: u64, tx: &mut Tx) {
+        let mods = tx.mods();
+        if mods.shift && self.anchor.is_some() {
+            self.select_range_to(id);
+            tx.instant();
+            return;
+        }
+        if mods.cmd {
+            self.toggle_project(id, tx);
+            return;
+        }
         self.selection.clear();
         self.selection.insert(id);
         self.focused = Some(id);
         self.anchor = Some(id);
         tx.instant();
+    }
+
+    /// Replaces the selection with the visible rows between the anchor and `id`.
+    fn select_range_to(&mut self, id: u64) {
+        let ids: Vec<u64> = self.visible().iter().map(|p| p.id).collect();
+        let Some(to) = ids.iter().position(|v| *v == id) else {
+            return;
+        };
+        let from = self
+            .anchor
+            .and_then(|a| ids.iter().position(|v| *v == a))
+            .unwrap_or(to);
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        self.selection.clear();
+        self.selection.extend(ids[lo..=hi].iter().copied());
+        self.focused = Some(id);
+        if self.anchor.is_none() {
+            self.anchor = Some(id);
+        }
+    }
+
+    /// Moves the focused row by `delta` (clamped to the list), or to the first / last row
+    /// for `i32::MIN` / `i32::MAX`. With `extend` the selection grows from the anchor;
+    /// otherwise the new row becomes the only selection.
+    pub fn move_focus(&mut self, delta: i32, extend: bool, tx: &mut Tx) {
+        let ids: Vec<u64> = self.visible().iter().map(|p| p.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let last = ids.len() as i64 - 1;
+        let current = self
+            .focused
+            .and_then(|f| ids.iter().position(|v| *v == f))
+            .map(|i| i as i64);
+        let next = match (delta, current) {
+            (i32::MIN, _) => 0,
+            (i32::MAX, _) => last,
+            (d, Some(i)) => (i + d as i64).clamp(0, last),
+            (d, None) => {
+                if d < 0 {
+                    last
+                } else {
+                    0
+                }
+            }
+        };
+        let id = ids[next as usize];
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = self.focused.or(Some(id));
+            }
+            self.select_range_to(id);
+        } else {
+            self.selection.clear();
+            self.selection.insert(id);
+            self.focused = Some(id);
+            self.anchor = Some(id);
+        }
+        tx.scroll_into_view_in("list-scroll", format!("project-{id}"));
+        tx.instant();
+    }
+
+    /// Space on the focused row toggles whether it is in the selection.
+    pub fn toggle_focused(&mut self, tx: &mut Tx) {
+        if let Some(id) = self.focused {
+            self.toggle_project(id, tx);
+        }
     }
 
     pub fn toggle_project(&mut self, id: u64, tx: &mut Tx) {
@@ -845,12 +928,9 @@ impl State {
         }
     }
 
+    /// The status bar's idle text. A signed-out session is already explained in the list and
+    /// the sidebar, so the bar keeps showing how fresh the cached list is.
     pub fn status_text(&self, lang: Lang) -> Option<String> {
-        let auth_issue =
-            self.active_account().is_some_and(|a| a.needs_login) || self.lists_auth_error;
-        if auth_issue {
-            return Some(t(lang, "error.auth_expired").to_string());
-        }
         if self.lists_offline {
             return Some(t(lang, "status.offline").to_string());
         }
@@ -1042,6 +1122,39 @@ impl State {
             _ => return,
         };
         self.backend.spawn_upload(username, session, jobs);
+        tx.instant();
+    }
+
+    /// After a run with failures, go back to the file list with only the failed files ticked,
+    /// so they can be sent again without creating the successful ones a second time.
+    pub fn upload_retry_failed(&mut self, tx: &mut Tx) {
+        let Some(Modal::Upload(up)) = &mut self.modal else {
+            return;
+        };
+        // Results come back in the same order as the jobs, which are the ticked, readable
+        // candidates that still had their bytes.
+        let sent: Vec<usize> = up
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.selected && c.error.is_none() && c.bytes.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        if sent.len() != up.results.len() {
+            return;
+        }
+        let failed: Vec<bool> = up.results.iter().map(|r| r.error.is_some()).collect();
+        for c in up.candidates.iter_mut() {
+            c.selected = false;
+        }
+        for (idx, failed) in sent.into_iter().zip(failed) {
+            up.candidates[idx].selected = failed;
+        }
+        up.phase = UploadPhase::Ready;
+        up.results.clear();
+        up.progress = None;
+        up.auth_failed = false;
+        up.error = None;
         tx.instant();
     }
 
@@ -2122,13 +2235,41 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.request_bulk(BulkAction::Trash, tx);
         return true;
     }
-    if matches!(ev.key, Key::Escape)
-        && ev.mods.is_empty()
-        && !tx.text_focused()
-        && !s.selection.is_empty()
-    {
-        s.clear_selection(tx);
+    if matches!(ev.key, Key::Up | Key::Down) && !ev.mods.cmd && !ev.mods.alt && !tx.text_focused() {
+        let delta = if matches!(ev.key, Key::Up) { -1 } else { 1 };
+        s.move_focus(delta, ev.mods.shift, tx);
         return true;
+    }
+    if matches!(ev.key, Key::Home | Key::End) && !ev.mods.cmd && !ev.mods.alt && !tx.text_focused()
+    {
+        let delta = if matches!(ev.key, Key::Home) {
+            i32::MIN
+        } else {
+            i32::MAX
+        };
+        s.move_focus(delta, ev.mods.shift, tx);
+        return true;
+    }
+    // Space toggles the focused row only while no control has keyboard focus, so a
+    // focused button or checkbox still gets its own Space press.
+    if matches!(&ev.key, Key::Text(t) if t == " ")
+        && ev.mods.is_empty()
+        && tx.focused().is_none()
+        && s.focused.is_some()
+    {
+        s.toggle_focused(tx);
+        return true;
+    }
+    if matches!(ev.key, Key::Escape) && ev.mods.is_empty() {
+        if !s.selection.is_empty() && !tx.text_focused() {
+            s.clear_selection(tx);
+            return true;
+        }
+        if !s.query.text.is_empty() {
+            s.query.replace_text("");
+            tx.instant();
+            return true;
+        }
     }
     false
 }
@@ -2711,7 +2852,10 @@ fn scene_upload_done(s: &mut State) {
             title: "Broken".to_string(),
             target: UploadTarget::New,
             project_id: None,
-            error: Some("アップロードに失敗しました".to_string()),
+            error: Some(scapi::ScapiError::Http {
+                status: 500,
+                message: "Internal Server Error".to_string(),
+            }),
             auth: false,
         },
     ];

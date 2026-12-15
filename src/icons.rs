@@ -24,6 +24,7 @@ pub static FOLDER: &Icon = &rune_theme_opencode::icons::FOLDER;
 pub static INFO: &Icon = &rune_theme_opencode::icons::INFO;
 pub static WARNING: &Icon = &rune_theme_opencode::icons::WARNING;
 pub static EYE: &Icon = &rune_theme_opencode::icons::EYE;
+pub static EYE_OFF: &Icon = &rune_theme_opencode::icons::OUTLINE_EYE_SLASH;
 pub static PENCIL: &Icon = &rune_theme_opencode::icons::EDIT;
 pub static MORE: &Icon = &rune_theme_opencode::icons::OUTLINE_DOTS;
 
@@ -68,6 +69,22 @@ static SORT_GLYPH: Icon = Icon {
     body: r#"<path d="M5 13V3M2.5 5.5L5 3L7.5 5.5M11 3V13M8.5 10.5L11 13L13.5 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 pub static SORT: &Icon = &SORT_GLYPH;
+
+static SORT_ASC_GLYPH: Icon = Icon {
+    name: "su-sort-asc",
+    view: 16.0,
+    body: r#"<path d="M8 13V3M4.5 6.5L8 3L11.5 6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// Ascending sort direction (arrow up).
+pub static SORT_ASC: &Icon = &SORT_ASC_GLYPH;
+
+static SORT_DESC_GLYPH: Icon = Icon {
+    name: "su-sort-desc",
+    view: 16.0,
+    body: r#"<path d="M8 3V13M4.5 9.5L8 13L11.5 9.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// Descending sort direction (arrow down).
+pub static SORT_DESC: &Icon = &SORT_DESC_GLYPH;
 
 static LOGOUT_GLYPH: Icon = Icon {
     name: "su-logout",

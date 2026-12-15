@@ -134,12 +134,15 @@ fn choice(p: Paint, key: &str, label: &str, active: bool) -> El {
         .cursor(Cursor::Pointer)
         .h(30.0)
         .px(12.0)
+        .gap(6.0)
         .center()
         .radius(p.k.radius.md)
+        // The chosen option gets an ink edge and a tick, so it reads as picked rather than as
+        // a button that happens to be grey.
         .border(
-            p.hair,
+            if active { p.hair.max(1.0) } else { p.hair },
             if active {
-                p.k.c.border_strong
+                p.k.c.text_base
             } else {
                 p.k.c.border_muted
             },
@@ -149,7 +152,9 @@ fn choice(p: Paint, key: &str, label: &str, active: bool) -> El {
         } else {
             Color::TRANSPARENT
         });
-    if !active {
+    if active {
+        c = c.child(rune::icon(ic::CHECK, 13.0).color(p.text()));
+    } else {
         c = c.hover_fill(p.k.c.hover);
     }
     c.child(
@@ -708,6 +713,26 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
+/// Explain why one upload failed in the user's language, keeping the server's own words for
+/// anything unexpected so it can still be reported.
+fn upload_error_text(lang: Lang, err: &scapi::ScapiError) -> String {
+    use scapi::ScapiError as E;
+    match err {
+        E::Unauthorized(_) | E::InvalidSession(_) => t(lang, "upload.err_auth").to_string(),
+        E::Forbidden(_) => t(lang, "upload.err_forbidden").to_string(),
+        E::NotFound(_) => t(lang, "upload.err_not_found").to_string(),
+        E::RateLimited(_) => t(lang, "upload.err_rate_limited").to_string(),
+        E::Network(_) => t(lang, "upload.err_network").to_string(),
+        E::InvalidProject(detail) => tf(lang, "upload.err_project", &[("err", detail.as_str())]),
+        E::Http { status, .. } if *status == 413 => t(lang, "upload.err_too_large").to_string(),
+        other => tf(
+            lang,
+            "upload.err_other",
+            &[("err", other.to_string().as_str())],
+        ),
+    }
+}
+
 fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
     let closable = up.phase != UploadPhase::Uploading;
     let title = if up.phase == UploadPhase::Uploading {
@@ -830,11 +855,14 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                 let selected = c.selected && !invalid;
 
                 let check: El = if invalid {
-                    el().size(16.0, 16.0)
-                        .radius(p.k.radius.sm)
-                        .border(p.hair.max(0.5), p.k.c.border_muted)
-                        .opacity(0.4)
-                        .shrink()
+                    // Same footprint as the kit checkbox (16 pt box plus its 12 pt label gap),
+                    // so an unreadable file lines up with the rows around it.
+                    row().w(28.0).shrink().child(
+                        el().size(16.0, 16.0)
+                            .radius(p.k.radius.sm)
+                            .border(p.hair.max(0.5), p.k.c.border_muted)
+                            .opacity(0.4),
+                    )
                 } else {
                     let check_key = format!("upload-check-{idx}");
                     widgets::checkbox(
@@ -912,31 +940,51 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                             ),
                     );
                 } else {
-                    let new_label = t(lang, "upload.mode_new").to_string();
-                    let new_key = format!("upload-new-{idx}");
-                    let mut targets = row().w_full().gap(6.0).flex_wrap().center_y().child(
-                        choice(p, &new_key, &new_label, c.target == UploadTarget::New).on_press(
-                            move |s: &mut State, tx: &mut Tx| s.upload_set_target_new(idx, tx),
-                        ),
-                    );
-                    if let Some(id) = c.project_id.filter(|&id| s.project_exists(id)) {
+                    let update_id = c.project_id.filter(|&id| s.project_exists(id));
+                    let targets = if let Some(id) = update_id {
+                        let new_label = t(lang, "upload.mode_new").to_string();
+                        let new_key = format!("upload-new-{idx}");
                         let id_s = id.to_string();
                         let update_label = tf(lang, "upload.mode_update", &[("id", id_s.as_str())]);
                         let update_key = format!("upload-update-{idx}");
-                        targets = targets.child(
-                            choice(
-                                p,
-                                &update_key,
-                                &update_label,
-                                c.target == UploadTarget::Update(id),
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .flex_wrap()
+                            .center_y()
+                            .child(
+                                choice(p, &new_key, &new_label, c.target == UploadTarget::New)
+                                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                                        s.upload_set_target_new(idx, tx)
+                                    }),
                             )
-                            .on_press(
-                                move |s: &mut State, tx: &mut Tx| {
-                                    s.upload_set_target_update(idx, tx)
-                                },
-                            ),
-                        );
-                    }
+                            .child(
+                                choice(
+                                    p,
+                                    &update_key,
+                                    &update_label,
+                                    c.target == UploadTarget::Update(id),
+                                )
+                                .on_press(
+                                    move |s: &mut State, tx: &mut Tx| {
+                                        s.upload_set_target_update(idx, tx)
+                                    },
+                                ),
+                            )
+                    } else {
+                        // Only one thing can happen to this file, so say it instead of showing
+                        // a lone, already-pressed button.
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .center_y()
+                            .child(rune::icon(ic::PLUS, 13.0).color(p.muted()))
+                            .child(
+                                text(t(lang, "upload.will_create").to_string())
+                                    .font(DESCRIPTION)
+                                    .color(p.muted()),
+                            )
+                    };
                     content = content.child(targets);
 
                     if let Some(id) = c.project_id {
@@ -1110,7 +1158,10 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                             }
                         }
                     } else {
-                        r.error.clone().unwrap_or_default()
+                        r.error
+                            .as_ref()
+                            .map(|e| upload_error_text(lang, e))
+                            .unwrap_or_default()
                     };
                     let detail_color = if success { p.muted() } else { p.danger() };
                     let item = row()
@@ -1146,7 +1197,19 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                 d = d.child(list.scroll_bar_styled(scroll_style(p)));
             }
 
-            d = d.child(row().w_full().justify_end().gap(8.0).child(widgets::button(
+            let mut footer = row().w_full().justify_end().gap(8.0);
+            if failed_n > 0 {
+                let retry_s = failed_n.to_string();
+                footer = footer.child(widgets::button(
+                    p,
+                    "upload-retry-failed",
+                    tf(lang, "upload.retry_failed", &[("n", retry_s.as_str())]),
+                    ButtonKind::Secondary,
+                    Some(ic::REFRESH),
+                    |s: &mut State, tx: &mut Tx| s.upload_retry_failed(tx),
+                ));
+            }
+            d = d.child(footer.child(widgets::button(
                 p,
                 "upload-close",
                 t(lang, "action.close"),

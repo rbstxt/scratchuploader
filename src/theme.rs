@@ -3,8 +3,32 @@
 //! Colours, type and radii come from `rune_theme_opencode::kit(dark)`; views read them through
 //! [`Paint`] and the shared type constants below.
 
+use std::sync::OnceLock;
+
 use rune::{Color, TextStyle};
-use rune_kit::Kit;
+use rune_kit::{CheckboxColors, Kit};
+
+/// The OpenCode kit with ScratchUploder's few overrides.
+///
+/// A checked checkbox in the stock kit is a pale grey box with a grey tick, which reads like a
+/// disabled control next to a list of rows. Here it is an ink-filled box with an inverted tick,
+/// matching the primary button, so a selection is obvious at a glance.
+fn app_kit(dark: bool) -> &'static Kit {
+    static KITS: [[OnceLock<Kit>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
+    let srgb = rune::theme::blends_srgb();
+    KITS[dark as usize][srgb as usize].get_or_init(|| {
+        let mut k = rune_theme_opencode::kit(dark).clone();
+        let ink = k.c.text_base;
+        k.metrics.checkbox = Some(CheckboxColors {
+            fill: ink,
+            border: ink,
+            mark: k.c.layer_01,
+            unchecked_border: Some(k.c.std_border),
+            ..CheckboxColors::kit(&k)
+        });
+        k
+    })
+}
 
 /// Pane, modal and card titles.
 pub const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0).tracking(-0.3);
@@ -56,7 +80,7 @@ impl Paint {
             1.0
         };
         Self {
-            k: rune_theme_opencode::kit(dark),
+            k: app_kit(dark),
             dark,
             hair: 1.0 / scale.max(0.25),
         }

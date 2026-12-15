@@ -19,8 +19,8 @@ use crate::theme::{
     Paint, SIDEBAR_W, STRONG, Tone, placeholder_hue, tone_colors,
 };
 use crate::view::widgets::{
-    self, ButtonKind, button, button_enabled, checkbox, hairline, icon_button, icon_button_ghost,
-    panel, quiet_button, section_label, tone_tag,
+    ButtonKind, button, button_enabled, checkbox, hairline, icon_button_ghost, panel, quiet_button,
+    section_label, tone_tag,
 };
 
 fn scroll_style(p: Paint) -> ScrollBarStyle {
@@ -74,7 +74,7 @@ pub fn explorer_view(s: &State, p: Paint, lang: Lang) -> El {
                 .child(detail_pane(s, p, lang)),
         )
         .child(hairline(p, "status-rule").w_full())
-        .child(status_bar(s, &vis, p, lang, auth_issue));
+        .child(status_bar(s, p, lang, auth_issue));
 
     row()
         .key("explorer")
@@ -398,6 +398,7 @@ fn search_box(s: &State, p: Paint, lang: Lang) -> El {
                 .shrink()
                 .min_w(0.0)
                 .h(28.0)
+                .py(6.5)
                 .px(2.0)
                 .color(p.text())
                 .fill(Color::TRANSPARENT)
@@ -415,12 +416,17 @@ fn search_box(s: &State, p: Paint, lang: Lang) -> El {
 fn pane_header(s: &State, vis: &[&Project], p: Paint, lang: Lang, has_selection: bool) -> El {
     let title = t(lang, tab_label_key(s.tab)).to_string();
 
-    let sort_label = format!(
-        "{} {}",
-        t(lang, s.sort.label_key()),
-        if s.sort_asc { "↑" } else { "↓" }
+    // The key button names what the list is sorted by; the arrow next to it shows and flips
+    // the direction, so the two controls no longer read as one label plus a stray chevron.
+    let sort_label = t(lang, s.sort.label_key()).to_string();
+    let dir_label = tf(
+        lang,
+        "sort.dir_toggle",
+        &[(
+            "dir",
+            t(lang, if s.sort_asc { "sort.asc" } else { "sort.desc" }),
+        )],
     );
-    let dir_label = t(lang, if s.sort_asc { "sort.asc" } else { "sort.desc" });
 
     let mut refresh = icon_button_ghost(
         p,
@@ -468,8 +474,12 @@ fn pane_header(s: &State, vis: &[&Project], p: Paint, lang: Lang, has_selection:
         .child(icon_button_ghost(
             p,
             "sort-dir",
-            ic::CHEVRON_DOWN,
-            dir_label,
+            if s.sort_asc {
+                ic::SORT_ASC
+            } else {
+                ic::SORT_DESC
+            },
+            &dir_label,
             |s: &mut State, tx: &mut Tx| s.toggle_sort_dir(tx),
         ))
         .child(refresh)
@@ -495,7 +505,12 @@ fn pane_header(s: &State, vis: &[&Project], p: Paint, lang: Lang, has_selection:
 // ---------------------------------------------------------------------- banners
 
 fn banners(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> Option<El> {
-    if auth_issue {
+    // With nothing cached to show, the list area explains the problem itself; a banner on top
+    // would only repeat it.
+    let list_empty = s.tab_projects().is_empty();
+    if auth_issue && list_empty {
+        None
+    } else if auth_issue {
         let (fill, border, ink) = tone_colors(p, Tone::Danger);
         Some(
             row()
@@ -553,7 +568,7 @@ fn banners(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> Option<El> {
                     |s: &mut State, tx: &mut Tx| s.refresh(tx),
                 )),
         )
-    } else if let Some(err) = &s.lists_error {
+    } else if let Some(err) = s.lists_error.as_ref().filter(|_| !list_empty) {
         let (fill, border, ink) = tone_colors(p, Tone::Warning);
         Some(
             row()
@@ -733,6 +748,11 @@ fn project_row(
         .modified_at
         .as_deref()
         .map(|iso| relative_time(iso, now, lang))
+        .map(|label| match label.split_once(' ') {
+            // Older items show only the date in the list; the detail pane has the time.
+            Some((date, _)) if date.len() == 10 && date.as_bytes()[4] == b'-' => date.to_string(),
+            _ => label,
+        })
         .unwrap_or_else(|| "—".to_string());
 
     let fill = if selected_for_bulk {
@@ -820,6 +840,12 @@ fn empty_tab_message(tab: ProjectKind) -> &'static str {
     }
 }
 
+/// Start each Japanese sentence on its own line, so a two-sentence message breaks at the
+/// sentence end instead of in the middle of a word like ログイン. Other text is unchanged.
+fn sentence_lines(message: &str) -> String {
+    message.trim().replace("。", "。\n").trim_end().to_string()
+}
+
 fn state_callout(
     p: Paint,
     key: &str,
@@ -845,7 +871,7 @@ fn state_callout(
                     .items_start()
                     .child(rune::icon(ic::WARNING, 16.0).color(ink))
                     .child(
-                        text(message)
+                        text(sentence_lines(&message))
                             .font(TextStyle::new(13.0, 440.0).lh(20.0))
                             .color(ink)
                             .grow(1.0)
@@ -924,7 +950,7 @@ fn empty_list(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
             .child(button(
                 p,
                 "grid-search-clear",
-                t(lang, "action.cancel"),
+                t(lang, "action.clear_search"),
                 ButtonKind::Ghost,
                 None,
                 |s: &mut State, tx: &mut Tx| {
@@ -1310,15 +1336,21 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
                             Some(ic::EXTERNAL),
                             move |s: &mut State, tx: &mut Tx| s.open_in_scratch(id, tx),
                         )
-                        .grow(1.0),
+                        .grow(1.0)
+                        .w(0.0),
                     )
-                    .child(icon_button(
-                        p,
-                        "detail-edit",
-                        ic::PENCIL,
-                        t(lang, "detail.edit"),
-                        move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx),
-                    )),
+                    .child(
+                        button(
+                            p,
+                            "detail-edit",
+                            t(lang, "detail.edit"),
+                            ButtonKind::Secondary,
+                            Some(ic::PENCIL),
+                            move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx),
+                        )
+                        .grow(1.0)
+                        .w(0.0),
+                    ),
             );
 
         pane = pane
@@ -1336,6 +1368,9 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
             )
             .child(hairline(p, "detail-footer-rule").w_full())
             .child(footer);
+    } else if s.visible().is_empty() {
+        // Nothing in the list to pick: the list side already explains why, so stay blank.
+        pane = pane.child(el().key("detail-empty").grow(1.0));
     } else {
         let (c1, c2) = (p.k.c.layer_03, p.k.c.layer_01);
         pane = pane.child(
@@ -1372,13 +1407,11 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
 
 // ---------------------------------------------------------------------- status bar
 
-fn status_bar(s: &State, vis: &[&Project], p: Paint, lang: Lang, auth_issue: bool) -> El {
+fn status_bar(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
     let (left_text, left_color) = if let Some(op) = s.op_text(lang) {
         (op, p.accent())
     } else {
-        let color = if auth_issue {
-            p.danger()
-        } else if s.lists_offline {
+        let color = if s.lists_offline && !auth_issue {
             p.warning()
         } else {
             p.faint()
@@ -1403,9 +1436,10 @@ fn status_bar(s: &State, vis: &[&Project], p: Paint, lang: Lang, auth_issue: boo
                 .truncate(),
         )
         .child(
-            text(format!("{} / {}", vis.len(), s.tab_count(s.tab)))
-                .font(p.tabular(META))
+            text(t(lang, "status.keys_hint"))
+                .font(META)
                 .color(p.faint())
-                .shrink(),
+                .shrink()
+                .truncate(),
         )
 }

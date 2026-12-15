@@ -202,8 +202,11 @@ pub fn checkbox(
 
 /// Style a Rune text input as a compact Hex field.
 pub fn field(el: El, p: Paint) -> El {
+    // The editor draws its single line at the top of the box, so pad the top and bottom
+    // around the ~15 pt line to keep the text vertically centred in the 32 pt field.
     el.w_full()
         .h(32.0)
+        .py(8.5)
         .px(10.0)
         .radius(p.k.radius.md)
         .fill(p.k.c.layer_02)
