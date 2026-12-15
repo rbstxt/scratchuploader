@@ -25,9 +25,19 @@ ScratchUploder は、Scratch にログインして、共有・非共有・ゴミ
 
 ## スクリーンショット
 
-現時点では実機のスクリーンショットは含めていません。ビルド後、Rune のヘッドレススナップショット機能で各画面を PNG に書き出せます（詳細は「ヘッドレススナップショット」を参照）。
+以下は CI 上でデモデータを使ってレンダリングした、Rune のヘッドレスシーンスナップショットです（実際のウィンドウのスクリーンショットではありません）。
 
-利用できるシーン: `login`, `gate`, `explorer`, `selected`, `trash`, `confirm-delete`, `upload`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`
+| エクスプローラー（選択と詳細パネル） | エクスプローラー（一覧） |
+| --- | --- |
+| ![エクスプローラー（選択と詳細パネル）](docs/screenshots/selected.png) | ![エクスプローラー](docs/screenshots/explorer.png) |
+| 一括アップロードと競合解決 | ダークテーマ |
+| ![一括アップロードと競合解決](docs/screenshots/upload.png) | ![ダークテーマ](docs/screenshots/explorer-dark.png) |
+| ログイン | 複数アカウント |
+| ![ログイン](docs/screenshots/login.png) | ![複数アカウント](docs/screenshots/accounts.png) |
+
+利用できるシーン（ライト）: `login`, `gate`, `explorer`, `selected`, `trash`, `confirm-delete`, `upload`, `upload-uploading`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
+
+ダークテーマのバリアント: `login-dark`, `explorer-dark`, `selected-dark`, `upload-dark`, `upload-done-dark`, `accounts-dark`
 
 ## アーキテクチャ
 
@@ -67,9 +77,10 @@ cargo run
 ```sh
 cargo run -- --scene explorer --snap target/explorer.png
 cargo run -- --scene login --snap target/login.png
+cargo run -- --scene explorer --snap target/explorer-dark.png --theme dark
 ```
 
-その他のシーンは「スクリーンショット」の一覧を参照してください。
+テーマは `--theme light` / `--theme dark` で切り替えられます。その他のシーンは「スクリーンショット」の一覧を参照してください。
 
 ### テストと CI
 
@@ -80,10 +91,13 @@ cargo test --workspace
 
 CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `scapi` クレートとワークスペース全体のテストを実行し、macOS / Windows 上で `cargo check --workspace --all-targets` を実行します。
 
+Snapshots ジョブ（Ubuntu）では、全シーンを `--theme light --scale 2 --settle` で、ダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
+
 ## 既知の制限と注意
 
 - **完全削除は best-effort**: Scratch の旧 Web エンドポイントを利用しているため、サーバー側のポリシー変更により失敗または無視されることがあります。
-- **実アカウントでのテスト**: 実際の Scratch アカウントを使った認証付きの動作確認は手動でのみ行えます。CI では `wiremock` によるリクエスト形状の検証とユニットテストを実行します。
+- **実アカウントでのテスト**: 実アカウントを使った認証付きの手動テストは未実施です。CI は `wiremock` によるリクエスト形状の検証、ユニットテスト、ヘッドレス描画までを対象としています。
+- **トースト表示**: モーダル表示中にトーストが重なる場合があります（軽微な表示上の問題）。
 - **ログインの制限**: ネットワーク環境によっては Scratch が captcha やログイン検証を要求することがあります。その場合はブラウザでログインして取得したセッションID でログインしてください。
 - **非公式 API**: Scratch の API 変更により予告なく動作しなくなる可能性があります。
 
@@ -101,9 +115,13 @@ CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `
 scratchuploader/
 ├── Cargo.toml              # ルートクレートと workspace 設定（Rune の固定を含む）
 ├── Cargo.lock
+├── LICENSE                 # MIT ライセンス
 ├── rune.toml               # rune dev 用の設定（ホットパッチ対象と bin）
 ├── assets/
-│   └── icon.svg            # アプリアイコン
+│   ├── icon.svg            # アプリアイコン
+│   └── fonts/              # Noto Sans JP フォントと OFL ライセンス
+├── docs/
+│   └── screenshots/        # CI でレンダリングしたヘッドレススナップショット
 ├── src/
 │   ├── main.rs             # エントリポイント
 │   ├── app.rs              # アプリ状態とイベント処理

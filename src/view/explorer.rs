@@ -945,7 +945,8 @@ fn stat_card(value: String, label: String, pal: &Palette) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .padding(7.0)
+        .px(4.0)
+        .py(7.0)
         .gap(2.0)
         .radius(8.0)
         .fill(pal.surface)
@@ -957,7 +958,7 @@ fn stat_card(value: String, label: String, pal: &Palette) -> El {
         )
         .child(
             text(label)
-                .font(TextStyle::new(9.5, 500.0))
+                .font(TextStyle::new(9.0, 500.0))
                 .color(pal.text_3)
                 .truncate(),
         )
@@ -1096,7 +1097,7 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
                     .child(
                         row()
                             .w_full()
-                            .gap(6.0)
+                            .gap(5.0)
                             .child(stat_card(
                                 format_number(p.view_count),
                                 t(lang, "detail.views").to_string(),
