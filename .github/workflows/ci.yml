@@ -94,10 +94,11 @@ jobs:
             offline empty search-empty auth-error
           )
           for scene in "${scenes[@]}"; do
-            echo "Rendering $scene"
-            ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene.png" --scale 2 --settle
+            echo "Rendering $scene (light)"
+            ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene.png" --theme light --scale 2 --settle
           done
-          for scene in explorer upload; do
+          dark_scenes=(login explorer selected upload upload-done accounts)
+          for scene in "${dark_scenes[@]}"; do
             echo "Rendering $scene-dark"
             ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene-dark.png" --theme dark --scale 2 --settle
           done

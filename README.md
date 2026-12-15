@@ -93,6 +93,7 @@ CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `
 
 - [scapi](https://github.com/kakeruzoku/scapi) — kakeruzoku 氏による MIT ライセンスの Scratch API クライアント（`crates/scapi` はその Rust ポートです）
 - [Rune](https://github.com/anomalyco/rune) — Anomaly による MIT ライセンスの Rust 製 UI フレームワーク
+- [Noto Sans JP](https://github.com/google/fonts/tree/main/ofl/notosansjp) — Google / Adobe による SIL Open Font License 1.1 の日本語フォント（`assets/fonts/NotoSansJP-VariableFont_wght.ttf`、ライセンス全文は `assets/fonts/OFL-NotoSansJP.txt`）
 
 ## 開発レイアウト
 

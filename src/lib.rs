@@ -20,6 +20,10 @@ pub fn start() {
     let spec = AppSpec::<app::State> {
         scenes: app::SCENES,
         poll: Some(app::poll),
+        fonts: &[include_bytes!(
+            "../assets/fonts/NotoSansJP-VariableFont_wght.ttf"
+        )],
+        families: ("Noto Sans JP", "ui-monospace"),
         ..AppSpec::new(
             "ScratchUploder",
             (1180.0, 760.0),
