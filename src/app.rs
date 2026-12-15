@@ -37,7 +37,7 @@ pub enum LoginTab {
     Session,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AccountRuntime {
     pub meta: AccountMeta,
     pub session_id: Option<String>,
@@ -161,7 +161,10 @@ pub struct State {
     pub lists_loading: bool,
     pub lists_refreshing: bool,
     pub lists_error: Option<String>,
+    pub lists_auth_error: bool,
     pub lists_offline: bool,
+    pub live_loaded: bool,
+    pub pending_reload: bool,
     pub fetched_at: Option<String>,
     pub manual_refresh: bool,
     pub query: TextEdit,
@@ -181,6 +184,7 @@ pub struct State {
     pub upload_request_seq: u64,
     pub pending_upload_request: Option<u64>,
     pub remove_pending: Option<String>,
+    pub edit_pending_title: Option<(u64, String)>,
 }
 
 impl State {
@@ -225,7 +229,10 @@ impl State {
             lists_loading: false,
             lists_refreshing: false,
             lists_error: None,
+            lists_auth_error: false,
             lists_offline: false,
+            live_loaded: false,
+            pending_reload: false,
             fetched_at: None,
             manual_refresh: false,
             query: TextEdit::new(String::new()),
@@ -245,6 +252,7 @@ impl State {
             upload_request_seq: 0,
             pending_upload_request: None,
             remove_pending: None,
+            edit_pending_title: None,
         }
     }
 
@@ -358,13 +366,15 @@ impl State {
     }
 
     pub fn login_submit(&mut self, tx: &mut Tx) {
+        if self.login_busy {
+            return;
+        }
         match self.login_tab {
             LoginTab::Password => {
                 let username = self.login_username.text.trim().to_string();
                 let password = self.login_password.expose_secret(|p| p.to_string());
                 if username.is_empty() || password.trim().is_empty() {
-                    self.login_error =
-                        Some(t(self.lang, "login.error.empty_credentials").to_string());
+                    self.login_error = Some("login.error.empty_credentials".to_string());
                     tx.instant();
                     return;
                 }
@@ -375,7 +385,7 @@ impl State {
             LoginTab::Session => {
                 let session = self.login_session.text.trim().trim_matches('"').to_string();
                 if session.is_empty() {
-                    self.login_error = Some(t(self.lang, "login.error.empty_session").to_string());
+                    self.login_error = Some("login.error.empty_session".to_string());
                     tx.instant();
                     return;
                 }
@@ -387,7 +397,20 @@ impl State {
         tx.instant();
     }
 
+    pub fn login_back_to_gate(&mut self, tx: &mut Tx) {
+        if !self.accounts.is_empty() && !self.login_busy {
+            self.login_gate = true;
+            self.login_error = None;
+            self.pending_relogin = None;
+            self.login_password = SecretInput::empty();
+            tx.instant();
+        }
+    }
+
     pub fn gate_pick(&mut self, username: &str, tx: &mut Tx) {
+        if self.login_busy {
+            return;
+        }
         let Some(account) = self
             .accounts
             .iter()
@@ -445,9 +468,15 @@ impl State {
         self.lists_loading = true;
         self.lists_refreshing = false;
         self.lists_error = None;
+        self.lists_auth_error = false;
         self.lists_offline = false;
+        self.live_loaded = false;
+        self.pending_reload = false;
         self.manual_refresh = false;
+        self.thumbs.clear();
         self.thumb_pending.clear();
+        self.thumb_failed.clear();
+        self.edit_pending_title = None;
         self.backend
             .spawn_fetch_projects(canonical.clone(), session);
         self.backend.spawn_load_cache(canonical);
@@ -522,16 +551,19 @@ impl State {
     }
 
     pub fn close_modal(&mut self, tx: &mut Tx) {
+        if matches!(self.modal, Some(Modal::Upload(_))) {
+            self.pending_upload_request = None;
+        }
         self.modal = None;
         self.remove_pending = None;
         tx.instant();
     }
 
     pub fn request_close_modal(&mut self, tx: &mut Tx) {
-        if let Some(Modal::Upload(up)) = &self.modal {
-            if up.preparing || up.phase == UploadPhase::Uploading {
-                return;
-            }
+        match &self.modal {
+            Some(Modal::Upload(up)) if up.phase == UploadPhase::Uploading => return,
+            Some(Modal::Edit(edit)) if edit.busy => return,
+            _ => {}
         }
         self.close_modal(tx);
     }
@@ -587,19 +619,49 @@ impl State {
     }
 
     pub fn refresh(&mut self, tx: &mut Tx) {
+        self.request_lists_reload(tx, true);
+    }
+
+    fn request_lists_reload(&mut self, tx: &mut Tx, manual: bool) {
         let Some(username) = self.active_username() else {
-            self.lists_error = Some(t(self.lang, "error.auth_expired").to_string());
-            tx.instant();
+            if manual {
+                self.lists_auth_error = true;
+                self.lists_error = None;
+                self.lists_offline = false;
+                self.lists_loading = false;
+                self.lists_refreshing = false;
+                self.manual_refresh = false;
+                tx.instant();
+            }
             return;
         };
         let Some(session) = self.active_session() else {
-            self.lists_error = Some(t(self.lang, "error.auth_expired").to_string());
-            tx.instant();
+            if manual {
+                self.mark_active_needs_relogin();
+                self.lists_auth_error = true;
+                self.lists_error = None;
+                self.lists_offline = false;
+                self.lists_loading = false;
+                self.lists_refreshing = false;
+                self.manual_refresh = false;
+                tx.instant();
+            }
             return;
         };
+        if self.lists_refreshing || self.lists_loading {
+            self.pending_reload = true;
+            if manual {
+                self.manual_refresh = true;
+            }
+            tx.instant();
+            return;
+        }
+        self.pending_reload = false;
         self.lists_refreshing = true;
-        self.manual_refresh = true;
+        self.manual_refresh = manual;
+        self.lists_auth_error = false;
         self.lists_error = None;
+        self.lists_offline = false;
         self.thumb_failed.clear();
         self.backend.spawn_fetch_projects(username, session);
         tx.instant();
@@ -688,7 +750,11 @@ impl State {
 
     pub fn focused_project(&self) -> Option<&Project> {
         let id = self.focused?;
-        self.tab_projects().iter().find(|p| p.id == id)
+        self.visible().into_iter().find(|p| p.id == id)
+    }
+
+    pub fn op_busy(&self) -> bool {
+        self.op.is_some()
     }
 
     pub fn find_project(&self, id: u64) -> Option<&Project> {
@@ -780,14 +846,10 @@ impl State {
     }
 
     pub fn status_text(&self, lang: Lang) -> Option<String> {
-        let auth_issue = self.active_account().is_some_and(|a| a.needs_login)
-            || self.lists_error.as_deref() == Some(t(lang, "error.auth_expired"));
+        let auth_issue =
+            self.active_account().is_some_and(|a| a.needs_login) || self.lists_auth_error;
         if auth_issue {
-            return Some(
-                self.lists_error
-                    .clone()
-                    .unwrap_or_else(|| t(lang, "error.auth_expired").to_string()),
-            );
+            return Some(t(lang, "error.auth_expired").to_string());
         }
         if self.lists_offline {
             return Some(t(lang, "status.offline").to_string());
@@ -855,6 +917,9 @@ impl State {
         let files: Vec<PathBuf> = paths
             .iter()
             .filter(|p| {
+                if p.is_dir() {
+                    return false;
+                }
                 let ext = p
                     .extension()
                     .and_then(|e| e.to_str())
@@ -869,8 +934,18 @@ impl State {
             self.push_toast(msg, ToastKind::Error, tx);
             return;
         }
+        if let Some(modal) = &self.modal {
+            match modal {
+                Modal::Upload(up) => {
+                    if !matches!(up.phase, UploadPhase::Picking | UploadPhase::Ready) {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
         if self.active_session().is_none() {
-            let msg = t(self.lang, "error.auth_expired").to_string();
+            let msg = t(self.lang, "toast.session_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
             return;
         }
@@ -986,6 +1061,9 @@ impl State {
     // ------------------------------------------------------------------ export / single download
 
     pub fn export_selected_zip(&mut self, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
@@ -1031,6 +1109,9 @@ impl State {
     }
 
     pub fn start_export(&mut self, projects: Vec<Project>, path: PathBuf, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
@@ -1052,6 +1133,9 @@ impl State {
     }
 
     pub fn download_single(&mut self, id: u64, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let Some(project) = self.find_project(id).cloned() else {
             return;
         };
@@ -1087,6 +1171,9 @@ impl State {
     }
 
     pub fn start_single_download(&mut self, project: Project, path: PathBuf, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
@@ -1115,6 +1202,9 @@ impl State {
     // ------------------------------------------------------------------ bulk actions
 
     pub fn request_bulk(&mut self, action: BulkAction, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let ids: Vec<u64> = self.selected_projects().into_iter().map(|p| p.id).collect();
         if ids.is_empty() {
             return;
@@ -1131,6 +1221,9 @@ impl State {
     }
 
     pub fn confirm_accept(&mut self, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         if !matches!(self.modal, Some(Modal::Confirm(_))) {
             tx.instant();
             return;
@@ -1141,6 +1234,9 @@ impl State {
     }
 
     pub fn start_bulk(&mut self, action: BulkAction, ids: Vec<u64>, tx: &mut Tx) {
+        if self.op.is_some() {
+            return;
+        }
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
@@ -1179,6 +1275,11 @@ impl State {
     }
 
     pub fn history_reimport(&mut self, idx: usize, tx: &mut Tx) {
+        if self.active_session().is_none() {
+            let msg = t(self.lang, "toast.session_expired").to_string();
+            self.push_toast(msg, ToastKind::Error, tx);
+            return;
+        }
         let Some(entry) = self.history.entries.get(idx) else {
             return;
         };
@@ -1224,7 +1325,7 @@ impl State {
             return;
         }
         let Some(session) = self.active_session() else {
-            edit.error = Some(t(self.lang, "error.auth_expired").to_string());
+            edit.error = Some(t(self.lang, "login.error.session_invalid").to_string());
             self.modal = Some(Modal::Edit(edit));
             tx.instant();
             return;
@@ -1233,6 +1334,7 @@ impl State {
         edit.busy = true;
         edit.error = None;
         self.modal = Some(Modal::Edit(edit));
+        self.edit_pending_title = Some((project_id, title.clone()));
         let patch = MetadataPatch {
             title: Some(title),
             ..Default::default()
@@ -1259,39 +1361,44 @@ impl State {
                 auth,
                 session_id,
             } => {
-                let target = self
-                    .pending_relogin
-                    .clone()
-                    .unwrap_or_else(|| username.clone());
                 let existing_idx = self
                     .accounts
                     .iter()
-                    .position(|a| a.meta.username.eq_ignore_ascii_case(&target))
-                    .or_else(|| {
+                    .position(|a| a.meta.username.eq_ignore_ascii_case(&username));
+                let relogin_idx = existing_idx.or_else(|| {
+                    let pending = self.pending_relogin.as_deref()?;
+                    if pending.eq_ignore_ascii_case(&username) {
                         self.accounts
                             .iter()
-                            .position(|a| a.meta.username.eq_ignore_ascii_case(&username))
-                    });
-                let added_at = existing_idx
+                            .position(|a| a.meta.username.eq_ignore_ascii_case(pending))
+                    } else {
+                        None
+                    }
+                });
+                let added_at = relogin_idx
                     .and_then(|idx| self.accounts.get(idx))
                     .map(|a| a.meta.added_at)
                     .filter(|t| *t != 0)
                     .unwrap_or_else(|| chrono::Utc::now().timestamp());
-                let runtime = AccountRuntime {
-                    meta: AccountMeta {
-                        username: username.clone(),
-                        user_id,
-                        auth,
-                        added_at,
-                    },
-                    session_id: Some(session_id.clone()),
-                    needs_login: false,
-                    credential_error: None,
+                let meta = AccountMeta {
+                    username: username.clone(),
+                    user_id,
+                    auth,
+                    added_at,
                 };
-                if let Some(idx) = existing_idx {
-                    self.accounts[idx] = runtime;
+                if let Some(idx) = relogin_idx {
+                    let runtime = &mut self.accounts[idx];
+                    runtime.meta = meta;
+                    runtime.session_id = Some(session_id.clone());
+                    runtime.needs_login = false;
+                    runtime.credential_error = None;
                 } else {
-                    self.accounts.push(runtime);
+                    self.accounts.push(AccountRuntime {
+                        meta,
+                        session_id: Some(session_id.clone()),
+                        needs_login: false,
+                        credential_error: None,
+                    });
                 }
                 self.active = Some(username.clone());
                 self.settings.last_account = Some(username.clone());
@@ -1313,19 +1420,27 @@ impl State {
                 self.lists_loading = true;
                 self.lists_refreshing = false;
                 self.lists_error = None;
+                self.lists_auth_error = false;
                 self.lists_offline = false;
+                self.live_loaded = false;
+                self.pending_reload = false;
                 self.manual_refresh = false;
+                self.thumbs.clear();
                 self.thumb_pending.clear();
+                self.thumb_failed.clear();
+                self.edit_pending_title = None;
                 let index = self.account_index();
                 self.backend.spawn_save_accounts(index);
                 self.backend.spawn_save_settings(self.settings.clone());
-                self.backend.spawn_fetch_projects(username, session_id);
+                self.backend
+                    .spawn_fetch_projects(username.clone(), session_id);
+                self.backend.spawn_load_cache(username);
                 tx.instant();
             }
 
             AppEvent::LoginFailed { kind, detail: _ } => {
                 self.login_busy = false;
-                self.login_error = Some(t(self.lang, kind.key()).to_string());
+                self.login_error = Some(kind.key().to_string());
                 tx.instant();
             }
 
@@ -1334,12 +1449,18 @@ impl State {
                     .active
                     .as_deref()
                     .is_some_and(|a| a.eq_ignore_ascii_case(&username))
+                    && !self.live_loaded
                 {
                     self.projects = cache.to_tabs();
                     self.fetched_at = Some(cache.fetched_at.clone());
                     self.lists_offline = false;
+                    self.lists_error = None;
+                    self.lists_auth_error = false;
                     self.prune_selection();
                     self.ensure_thumbnails();
+                    if !(self.lists_loading || self.lists_refreshing) {
+                        self.lists_offline = true;
+                    }
                     tx.instant();
                 }
             }
@@ -1356,15 +1477,20 @@ impl State {
                 {
                     self.projects = tabs;
                     self.fetched_at = Some(fetched_at);
+                    self.live_loaded = true;
                     self.lists_loading = false;
                     self.lists_refreshing = false;
                     self.lists_error = None;
+                    self.lists_auth_error = false;
                     self.lists_offline = false;
                     self.prune_selection();
                     self.ensure_thumbnails();
                     let was_manual = self.manual_refresh;
                     self.manual_refresh = false;
-                    if was_manual {
+                    if self.pending_reload {
+                        self.pending_reload = false;
+                        self.request_lists_reload(tx, was_manual);
+                    } else if was_manual {
                         let msg = t(self.lang, "toast.refreshed").to_string();
                         self.push_toast(msg, ToastKind::Success, tx);
                     } else {
@@ -1386,15 +1512,20 @@ impl State {
                     self.lists_loading = false;
                     self.lists_refreshing = false;
                     self.manual_refresh = false;
+                    self.pending_reload = false;
                     if auth {
                         self.mark_active_needs_relogin();
-                        self.lists_error = Some(t(self.lang, "error.auth_expired").to_string());
+                        self.lists_auth_error = true;
+                        self.lists_error = None;
                         self.lists_offline = false;
                     } else if !self.projects.is_empty() || self.fetched_at.is_some() {
                         self.lists_offline = true;
                         self.lists_error = None;
+                        self.lists_auth_error = false;
                     } else {
                         self.lists_error = Some(t(self.lang, "error.load").to_string());
+                        self.lists_auth_error = false;
+                        self.lists_offline = false;
                     }
                     tx.instant();
                 }
@@ -1406,6 +1537,9 @@ impl State {
                 height,
                 rgba,
             } => {
+                if !self.thumb_pending.contains(&id) {
+                    return;
+                }
                 let px = Pixels::from_rgba(width, height, rgba);
                 self.thumbs.insert(id, px);
                 self.thumb_pending.remove(&id);
@@ -1414,6 +1548,9 @@ impl State {
             }
 
             AppEvent::ThumbnailFailed { id } => {
+                if !self.thumb_pending.contains(&id) {
+                    return;
+                }
                 self.thumb_pending.remove(&id);
                 self.thumb_failed.insert(id);
                 tx.instant();
@@ -1492,10 +1629,18 @@ impl State {
             }
 
             AppEvent::BulkProgress {
+                username,
                 action,
                 done,
                 total,
             } => {
+                if !self
+                    .active
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&username))
+                {
+                    return;
+                }
                 if let Some(OpProgress::Bulk {
                     action: a,
                     done: d,
@@ -1510,17 +1655,25 @@ impl State {
             }
 
             AppEvent::BulkFinished {
+                username,
                 action,
                 succeeded,
                 failed,
                 auth,
             } => {
+                if !self
+                    .active
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&username))
+                {
+                    return;
+                }
                 self.op = None;
                 let ok = succeeded.len();
                 let failed_n = failed.len();
                 let action_label = t(self.lang, action.label_key());
                 let ok_s = ok.to_string();
-                let (msg, kind) = if failed_n == 0 {
+                let (mut msg, kind) = if failed_n == 0 {
                     (
                         tf(
                             self.lang,
@@ -1548,6 +1701,31 @@ impl State {
                         },
                     )
                 };
+                if failed_n > 0 {
+                    let separator = match self.lang {
+                        Lang::Ja => "、",
+                        Lang::En => ", ",
+                    };
+                    let names: Vec<String> = failed
+                        .iter()
+                        .take(3)
+                        .map(|(id, _)| {
+                            self.find_project(*id)
+                                .map(|p| p.title.clone())
+                                .unwrap_or_else(|| format!("#{id}"))
+                        })
+                        .collect();
+                    let mut names_text = names.join(separator);
+                    if failed_n > 3 {
+                        names_text.push('…');
+                    }
+                    let detail = tf(
+                        self.lang,
+                        "bulk.failed_detail",
+                        &[("names", names_text.as_str())],
+                    );
+                    msg = format!("{msg} / {detail}");
+                }
                 for id in &succeeded {
                     self.selection.remove(id);
                     if self.focused == Some(*id) {
@@ -1559,15 +1737,12 @@ impl State {
                 }
                 if auth {
                     self.mark_active_needs_relogin();
-                    self.lists_error = Some(t(self.lang, "error.auth_expired").to_string());
+                    self.lists_auth_error = true;
+                    self.lists_error = None;
+                    self.lists_offline = false;
                 }
                 if ok > 0 {
-                    self.lists_refreshing = true;
-                    if let (Some(username), Some(session)) =
-                        (self.active_username(), self.active_session())
-                    {
-                        self.backend.spawn_fetch_projects(username, session);
-                    }
+                    self.request_lists_reload(tx, false);
                 }
                 self.push_toast(msg, kind, tx);
             }
@@ -1647,26 +1822,26 @@ impl State {
                 };
                 if auth_failed {
                     self.mark_active_needs_relogin();
-                    self.lists_error = Some(t(self.lang, "error.auth_expired").to_string());
+                    self.lists_auth_error = true;
+                    self.lists_error = None;
+                    self.lists_offline = false;
                 }
                 if ok > 0 {
-                    if let (Some(username), Some(session)) =
-                        (self.active_username(), self.active_session())
-                    {
-                        self.lists_refreshing = true;
-                        self.backend.spawn_fetch_projects(username, session);
-                    }
+                    self.request_lists_reload(tx, false);
                 }
                 self.push_toast(msg, kind, tx);
             }
 
             AppEvent::EditMetadataFinished { project_id, result } => match result {
                 Ok(()) => {
-                    let new_title = match &self.modal {
-                        Some(Modal::Edit(e)) if e.project_id == project_id => {
-                            Some(e.title.text.trim().to_string())
-                        }
-                        _ => None,
+                    let new_title = if self
+                        .edit_pending_title
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == project_id)
+                    {
+                        self.edit_pending_title.take().map(|(_, title)| title)
+                    } else {
+                        None
                     };
                     if let Some(title) = new_title {
                         for list in self.projects.values_mut() {
@@ -1688,6 +1863,13 @@ impl State {
                     self.push_toast(msg, ToastKind::Success, tx);
                 }
                 Err(err) => {
+                    if self
+                        .edit_pending_title
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == project_id)
+                    {
+                        self.edit_pending_title = None;
+                    }
                     let lang = self.lang;
                     if let Some(Modal::Edit(e)) = &mut self.modal {
                         if e.project_id == project_id {
@@ -1790,12 +1972,18 @@ impl State {
         self.lists_loading = false;
         self.lists_refreshing = false;
         self.lists_error = None;
+        self.lists_auth_error = false;
         self.lists_offline = false;
+        self.live_loaded = false;
+        self.pending_reload = false;
         self.manual_refresh = false;
         self.selection.clear();
         self.focused = None;
         self.anchor = None;
+        self.thumbs.clear();
         self.thumb_pending.clear();
+        self.thumb_failed.clear();
+        self.edit_pending_title = None;
     }
 
     fn on_bootstrapped(
@@ -1845,9 +2033,15 @@ impl State {
         self.lists_loading = false;
         self.lists_refreshing = false;
         self.lists_error = None;
+        self.lists_auth_error = false;
         self.lists_offline = false;
+        self.live_loaded = false;
+        self.pending_reload = false;
         self.manual_refresh = false;
+        self.thumbs.clear();
         self.thumb_pending.clear();
+        self.thumb_failed.clear();
+        self.edit_pending_title = None;
 
         let active_has_session = self.active_session().is_some();
         if active_has_session {
@@ -1897,29 +2091,30 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.phase != Phase::Explorer || s.modal.is_some() {
         return false;
     }
-    if ev.is_command('f') {
+    let command_only =
+        ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !(ev.mods.ctrl && ev.mods.logo);
+    if command_only && ev.is_command('f') {
         tx.focus("search-input", true);
         return true;
     }
-    if ev.is_command('r') {
+    if command_only && ev.is_command('r') {
         s.refresh(tx);
         return true;
     }
-    if ev.is_command('o') {
+    if command_only && ev.is_command('o') {
         s.start_upload_dialog(tx);
         return true;
     }
-    if ev.is_command('e') {
+    if command_only && ev.is_command('e') {
         s.export_selected_zip(tx);
         return true;
     }
-    if ev.is_command('a') && !tx.text_focused() {
+    if command_only && ev.is_command('a') && !tx.text_focused() {
         s.toggle_select_all(tx);
         return true;
     }
-    let no_cmd = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo;
     if matches!(ev.key, Key::Delete | Key::Backspace)
-        && no_cmd
+        && ev.mods.is_empty()
         && !tx.text_focused()
         && !s.selection.is_empty()
         && s.tab != ProjectKind::Trashed
@@ -2251,7 +2446,10 @@ fn seed_explorer(s: &mut State) {
     s.lists_loading = false;
     s.lists_refreshing = false;
     s.lists_error = None;
+    s.lists_auth_error = false;
     s.lists_offline = false;
+    s.live_loaded = true;
+    s.pending_reload = false;
     s.fetched_at = Some("2026-12-15T13:40:00.000Z".to_string());
     s.manual_refresh = false;
     s.query = TextEdit::new(String::new());
@@ -2274,6 +2472,7 @@ fn seed_explorer(s: &mut State) {
     s.upload_request_seq = 0;
     s.pending_upload_request = None;
     s.remove_pending = None;
+    s.edit_pending_title = None;
 }
 
 fn scene_login(s: &mut State) {
@@ -2302,7 +2501,10 @@ fn scene_login(s: &mut State) {
     s.lists_loading = false;
     s.lists_refreshing = false;
     s.lists_error = None;
+    s.lists_auth_error = false;
     s.lists_offline = false;
+    s.live_loaded = false;
+    s.pending_reload = false;
     s.fetched_at = None;
     s.manual_refresh = false;
     s.query = TextEdit::new(String::new());
@@ -2322,6 +2524,7 @@ fn scene_login(s: &mut State) {
     s.upload_request_seq = 0;
     s.pending_upload_request = None;
     s.remove_pending = None;
+    s.edit_pending_title = None;
 }
 
 fn scene_gate(s: &mut State) {
@@ -2608,7 +2811,9 @@ fn scene_auth_error(s: &mut State) {
     s.lists_loading = false;
     s.lists_refreshing = false;
     s.lists_offline = false;
-    s.lists_error = Some(t(Lang::Ja, "error.auth_expired").to_string());
+    s.lists_auth_error = true;
+    s.lists_error = None;
+    s.live_loaded = false;
     s.selection.clear();
     s.focused = None;
     s.anchor = None;

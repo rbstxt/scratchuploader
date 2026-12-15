@@ -189,7 +189,7 @@ fn login_card(s: &State, pal: &Palette, lang: Lang) -> El {
         .child(fields);
 
     if let Some(err) = &s.login_error {
-        card = card.child(error_banner(err, pal));
+        card = card.child(error_banner(t(lang, err.as_str()), pal));
     }
 
     let mut submit = button(
@@ -210,7 +210,17 @@ fn login_card(s: &State, pal: &Palette, lang: Lang) -> El {
         submit = submit.on_press(|s: &mut State, tx: &mut Tx| s.login_submit(tx));
     }
 
-    card.child(submit).child(secure_note(pal, lang))
+    card = card.child(submit).child(secure_note(pal, lang));
+    if !s.accounts.is_empty() && !s.login_busy {
+        card = card.child(
+            row().w_full().justify_center().child(
+                button(t(lang, "login.back_to_accounts"), ButtonKind::Ghost, pal)
+                    .key("login-back-gate")
+                    .on_press(|s: &mut State, tx: &mut Tx| s.login_back_to_gate(tx)),
+            ),
+        );
+    }
+    card
 }
 
 fn gate_card(s: &State, pal: &Palette, lang: Lang) -> El {
@@ -238,7 +248,7 @@ fn gate_card(s: &State, pal: &Palette, lang: Lang) -> El {
         );
 
     if let Some(err) = &s.login_error {
-        card = card.child(error_banner(err, pal));
+        card = card.child(error_banner(t(lang, err.as_str()), pal));
     }
 
     let mut accounts = col().w_full().gap(8.0);

@@ -202,6 +202,9 @@ fn ja(key: &str) -> &str {
             "{n} 件の作品をゴミ箱へ移動します。Scratch のゴミ箱からいつでも復元できます。"
         }
         "confirm.unshare_body" => "{n} 件の作品を非共有にします。共有リンクは見られなくなります。",
+        "confirm.share_body" => {
+            "{n} 件の作品を共有にします。共有リンクから誰でも見られるようになります。"
+        }
         "confirm.delete_title" => "完全に削除",
         "confirm.delete_body" => "{n} 件の作品を完全に削除します。この操作は元に戻せません。",
         "confirm.restore_body" => "{n} 件の作品をゴミ箱から復元します。",
@@ -417,6 +420,9 @@ fn en(key: &str) -> &str {
             "Move {n} project(s) to Trash? You can restore them from Scratch's trash."
         }
         "confirm.unshare_body" => "Make {n} project(s) unshared? Shared links will stop working.",
+        "confirm.share_body" => {
+            "Share {n} project(s) publicly? Anyone with the link can view them."
+        }
         "confirm.delete_title" => "Delete forever",
         "confirm.delete_body" => "Permanently delete {n} project(s)? This cannot be undone.",
         "confirm.restore_body" => "Restore {n} project(s) from Trash.",
@@ -621,6 +627,7 @@ pub const ALL_KEYS: &[&str] = &[
     "confirm.trash_title",
     "confirm.trash_body",
     "confirm.unshare_body",
+    "confirm.share_body",
     "confirm.delete_title",
     "confirm.delete_body",
     "confirm.restore_body",

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rune::credentials::Credentials;
 use scapi::{MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use crate::archive::{self, ExportItem, RawCandidate};
 use crate::model::{
@@ -51,7 +51,7 @@ impl LoginErrorKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BootAccount {
     pub meta: AccountMeta,
     pub session_id: Option<String>,
@@ -81,7 +81,6 @@ pub struct UploadResult {
 }
 
 /// Events delivered to the UI thread through `AppHandle::update`.
-#[derive(Debug)]
 pub enum AppEvent {
     Bootstrapped {
         settings: Settings,
@@ -147,11 +146,13 @@ pub enum AppEvent {
         history: HistoryFile,
     },
     BulkProgress {
+        username: String,
         action: BulkAction,
         done: usize,
         total: usize,
     },
     BulkFinished {
+        username: String,
         action: BulkAction,
         succeeded: Vec<u64>,
         failed: Vec<(u64, String)>,
@@ -180,27 +181,59 @@ pub enum AppEvent {
     },
 }
 
+enum PersistCmd {
+    Settings(Settings),
+    Accounts(AccountIndex),
+}
+
 #[derive(Clone)]
 pub struct Backend {
     rt: Arc<tokio::runtime::Runtime>,
     pub store: Store,
     pub creds: Credentials,
     pub emit: Emit,
+    history_lock: Arc<Mutex<()>>,
+    persist_tx: mpsc::UnboundedSender<PersistCmd>,
 }
 
 impl Backend {
     pub fn new(store: Store, creds: Credentials, emit: Emit) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("scratchuploader-net")
-            .enable_all()
-            .build()
-            .expect("failed to start the background network runtime");
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("scratchuploader-net")
+                .enable_all()
+                .build()
+                .expect("failed to start the background network runtime"),
+        );
+        let (persist_tx, mut persist_rx) = mpsc::unbounded_channel::<PersistCmd>();
+        let persist_store = store.clone();
+        rt.spawn(async move {
+            while let Some(cmd) = persist_rx.recv().await {
+                let store = persist_store.clone();
+                let outcome = tokio::task::spawn_blocking(move || match cmd {
+                    PersistCmd::Settings(settings) => store.save_settings(&settings),
+                    PersistCmd::Accounts(index) => store.save_accounts(&index),
+                })
+                .await;
+                match outcome {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        eprintln!("ScratchUploder: could not save state: {err}");
+                    }
+                    Err(err) => {
+                        eprintln!("ScratchUploder: state save task failed: {err}");
+                    }
+                }
+            }
+        });
         Self {
-            rt: Arc::new(rt),
+            rt,
             store,
             creds,
             emit,
+            history_lock: Arc::new(Mutex::new(())),
+            persist_tx,
         }
     }
 
@@ -293,17 +326,11 @@ impl Backend {
     }
 
     pub fn spawn_save_settings(&self, settings: Settings) {
-        let back = self.clone();
-        self.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || back.store.save_settings(&settings)).await;
-        });
+        let _ = self.persist_tx.send(PersistCmd::Settings(settings));
     }
 
     pub fn spawn_save_accounts(&self, index: AccountIndex) {
-        let back = self.clone();
-        self.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || back.store.save_accounts(&index)).await;
-        });
+        let _ = self.persist_tx.send(PersistCmd::Accounts(index));
     }
 
     pub fn spawn_remove_credential(&self, username: String) {
@@ -649,9 +676,12 @@ impl Backend {
             };
             let store = back.store.clone();
             let entry_for_disk = entry.clone();
-            let history = tokio::task::spawn_blocking(move || store.append_history(entry_for_disk))
-                .await
-                .unwrap_or_default();
+            let history = {
+                let _guard = back.history_lock.lock().await;
+                tokio::task::spawn_blocking(move || store.append_history(entry_for_disk))
+                    .await
+                    .unwrap_or_default()
+            };
             back.send(AppEvent::ExportFinished {
                 path: path.display().to_string(),
                 ok,
@@ -678,9 +708,12 @@ impl Backend {
                 Ok(c) => c,
                 Err(err) => {
                     let store = back.store.clone();
-                    let history = tokio::task::spawn_blocking(move || store.load_history())
-                        .await
-                        .unwrap_or_default();
+                    let history = {
+                        let _guard = back.history_lock.lock().await;
+                        tokio::task::spawn_blocking(move || store.load_history())
+                            .await
+                            .unwrap_or_default()
+                    };
                     back.send(AppEvent::SingleDownloadFinished {
                         path: path.display().to_string(),
                         ok: false,
@@ -716,9 +749,12 @@ impl Backend {
                         titles: vec![project.title.clone()],
                     };
                     let store = back.store.clone();
-                    let history = tokio::task::spawn_blocking(move || store.append_history(entry))
-                        .await
-                        .unwrap_or_default();
+                    let history = {
+                        let _guard = back.history_lock.lock().await;
+                        tokio::task::spawn_blocking(move || store.append_history(entry))
+                            .await
+                            .unwrap_or_default()
+                    };
                     back.send(AppEvent::SingleDownloadFinished {
                         path: path.display().to_string(),
                         ok: true,
@@ -728,9 +764,12 @@ impl Backend {
                 }
                 Err(error) => {
                     let store = back.store.clone();
-                    let history = tokio::task::spawn_blocking(move || store.load_history())
-                        .await
-                        .unwrap_or_default();
+                    let history = {
+                        let _guard = back.history_lock.lock().await;
+                        tokio::task::spawn_blocking(move || store.load_history())
+                            .await
+                            .unwrap_or_default()
+                    };
                     back.send(AppEvent::SingleDownloadFinished {
                         path: path.display().to_string(),
                         ok: false,
@@ -760,11 +799,13 @@ impl Backend {
                 Err(err) => {
                     let failed = ids.into_iter().map(|id| (id, err.to_string())).collect();
                     back.send(AppEvent::BulkProgress {
+                        username: username.clone(),
                         action,
                         done: total,
                         total,
                     });
                     back.send(AppEvent::BulkFinished {
+                        username,
                         action,
                         succeeded: Vec::new(),
                         failed,
@@ -778,6 +819,7 @@ impl Backend {
             let mut auth = false;
             for (i, id) in ids.into_iter().enumerate() {
                 back.send(AppEvent::BulkProgress {
+                    username: username.clone(),
                     action,
                     done: i,
                     total,
@@ -802,11 +844,13 @@ impl Backend {
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
             back.send(AppEvent::BulkProgress {
+                username: username.clone(),
                 action,
                 done: total,
                 total,
             });
             back.send(AppEvent::BulkFinished {
+                username,
                 action,
                 succeeded,
                 failed,
@@ -1208,7 +1252,7 @@ mod tests {
                 assert_eq!(active, None);
                 assert!(cache.is_none());
             }
-            other => panic!("unexpected event: {other:?}"),
+            _ => panic!("unexpected event"),
         }
         // Let the spawned task finish and drop its clone of the runtime before the test does.
         std::thread::sleep(Duration::from_millis(50));

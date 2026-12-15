@@ -20,8 +20,7 @@ use crate::theme::{Palette, placeholder_hue};
 
 pub fn explorer_view(s: &State, pal: &Palette, lang: Lang) -> El {
     let vis = s.visible();
-    let auth_issue = s.active_account().is_some_and(|a| a.needs_login)
-        || s.lists_error.as_deref() == Some(t(lang, "error.auth_expired"));
+    let auth_issue = s.lists_auth_error || s.active_account().is_some_and(|a| a.needs_login);
 
     let sidebar = sidebar_view(s, pal, lang);
     let toolbar = toolbar_view(s, pal, lang);
@@ -336,6 +335,7 @@ fn search_box(s: &State, pal: &Palette, lang: Lang) -> El {
                 .key("search-input")
                 .label(t(lang, "toolbar.search_label").to_string())
                 .placeholder(t(lang, "toolbar.search_placeholder"), pal.text_3)
+                .single_line()
                 .grow(1.0)
                 .shrink()
                 .h(32.0)
@@ -417,20 +417,21 @@ fn toolbar_view(s: &State, pal: &Palette, lang: Lang) -> El {
 
 fn selection_bar(s: &State, vis: &[&Project], pal: &Palette, lang: Lang) -> El {
     let all_selected = !vis.is_empty() && vis.iter().all(|p| s.selection.contains(&p.id));
+    let some_selected = !all_selected && vis.iter().any(|p| s.selection.contains(&p.id));
 
     let mut sel_box = el()
         .size(18.0, 18.0)
         .radius(5.0)
         .center()
         .shrink()
-        .fill(if all_selected {
+        .fill(if all_selected || some_selected {
             pal.accent
         } else {
             Color::TRANSPARENT
         })
         .border(
             1.5,
-            if all_selected {
+            if all_selected || some_selected {
                 pal.accent
             } else {
                 pal.border_strong
@@ -438,13 +439,14 @@ fn selection_bar(s: &State, vis: &[&Project], pal: &Palette, lang: Lang) -> El {
         );
     if all_selected {
         sel_box = sel_box.child(icon(Icon::Check, Color::WHITE, 12.0));
+    } else if some_selected {
+        sel_box = sel_box.child(el().w(9.0).h(2.0).radius(1.0).fill(Color::WHITE));
     }
 
-    let select_all = row()
+    let mut select_all = row()
         .key("select-all")
         .role("checkbox")
         .label(t(lang, "selection.select_all").to_string())
-        .checked(all_selected)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -457,6 +459,13 @@ fn selection_bar(s: &State, vis: &[&Project], pal: &Palette, lang: Lang) -> El {
                 .font(TextStyle::new(12.0, 550.0))
                 .color(pal.text_2),
         );
+    select_all = if all_selected {
+        select_all.checked(true)
+    } else if some_selected {
+        select_all.checked_mixed()
+    } else {
+        select_all.checked(false)
+    };
 
     let mut bar = row()
         .w_full()
@@ -669,10 +678,7 @@ fn project_card(s: &State, p: &Project, pal: &Palette, lang: Lang) -> El {
 
 fn banners(s: &State, pal: &Palette, lang: Lang, auth_issue: bool) -> Option<El> {
     if auth_issue {
-        let msg = s
-            .lists_error
-            .clone()
-            .unwrap_or_else(|| t(lang, "error.auth_expired").to_string());
+        let msg = t(lang, "error.auth_expired").to_string();
         let banner = row()
             .key("banner-auth")
             .w_full()

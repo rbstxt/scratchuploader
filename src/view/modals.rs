@@ -1,5 +1,7 @@
 //! Modal dialogs: accounts, history, settings, bulk confirm, upload and metadata edit.
 
+use std::time::{Duration, Instant};
+
 use rune::tok::type_;
 use rune::{
     Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
@@ -9,12 +11,16 @@ use super::widgets::{
     BadgeKind, ButtonKind, badge, button, button_with_icon, icon_button, progress_bar,
     segmented_option, style_input,
 };
-use crate::app::{ConfirmState, EditState, Modal, State, UploadPhase, UploadState};
+use crate::app::{
+    ConfirmState, EditState, Modal, State, Toast, ToastKind, UploadPhase, UploadState,
+};
 use crate::backend::UploadTarget;
 use crate::i18n::{t, tf};
 use crate::icons::{Icon, icon};
 use crate::model::{BulkAction, Lang, ThemePref, format_iso_short};
 use crate::theme::Palette;
+
+const UPLOAD_DROP_TOAST_SECS: u64 = 4;
 
 pub fn modal_view(s: &State, pal: &Palette, lang: Lang) -> El {
     let dialog: El = match &s.modal {
@@ -495,20 +501,20 @@ fn confirm_modal(confirm: &ConfirmState, pal: &Palette, lang: Lang) -> El {
             ButtonKind::Danger,
         ),
         BulkAction::Unshare => (
-            t(lang, BulkAction::Unshare.label_key()).to_string(),
+            t(lang, "bulk.unshare").to_string(),
             tf(lang, "confirm.unshare_body", &[("n", n.as_str())]),
             t(lang, "confirm.unshare_action").to_string(),
             ButtonKind::Primary,
         ),
         BulkAction::Restore => (
-            t(lang, BulkAction::Restore.label_key()).to_string(),
+            t(lang, "bulk.restore").to_string(),
             tf(lang, "confirm.restore_body", &[("n", n.as_str())]),
             t(lang, "confirm.action").to_string(),
             ButtonKind::Primary,
         ),
         BulkAction::Share => (
-            t(lang, BulkAction::Share.label_key()).to_string(),
-            tf(lang, "confirm.restore_body", &[("n", n.as_str())]),
+            t(lang, "bulk.share").to_string(),
+            tf(lang, "confirm.share_body", &[("n", n.as_str())]),
             t(lang, "confirm.action").to_string(),
             ButtonKind::Primary,
         ),
@@ -550,11 +556,25 @@ fn edit_title_access(s: &mut State) -> Option<&mut TextEdit> {
 }
 
 fn edit_modal(edit: &EditState, pal: &Palette, lang: Lang) -> El {
+    let mut title_input = style_input(text_input(&edit.title, type_::BODY), pal)
+        .key("edit-title-input")
+        .label(t(lang, "edit.project_title").to_string())
+        .placeholder(t(lang, "edit.project_title"), pal.text_3)
+        .single_line()
+        .read_only(edit.busy)
+        .w_full();
+    if !edit.busy {
+        title_input = title_input
+            .autofocus()
+            .on_edit_opt(edit_title_access)
+            .on_submit(|s: &mut State, tx: &mut Tx| s.edit_save(tx));
+    }
+
     let mut d = dialog("modal-edit", 480.0, pal)
         .child(modal_header(
             t(lang, "edit.title").to_string(),
             None,
-            true,
+            !edit.busy,
             pal,
             lang,
         ))
@@ -567,16 +587,7 @@ fn edit_modal(edit: &EditState, pal: &Palette, lang: Lang) -> El {
                         .font(type_::SECTION)
                         .color(pal.text_2),
                 )
-                .child(
-                    style_input(text_input(&edit.title, type_::BODY), pal)
-                        .key("edit-title-input")
-                        .label(t(lang, "edit.project_title").to_string())
-                        .placeholder(t(lang, "edit.project_title"), pal.text_3)
-                        .w_full()
-                        .autofocus()
-                        .on_edit_opt(edit_title_access)
-                        .on_submit(|s: &mut State, tx: &mut Tx| s.edit_save(tx)),
-                ),
+                .child(title_input),
         );
 
     if let Some(err) = &edit.error {
@@ -639,14 +650,27 @@ fn format_size(bytes: usize) -> String {
 }
 
 fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
-    let closable = !(up.preparing || up.phase == UploadPhase::Uploading);
+    let closable = up.phase != UploadPhase::Uploading;
     let title = if up.phase == UploadPhase::Uploading {
         t(lang, "upload.uploading_title")
     } else {
         t(lang, "upload.title")
     };
     let header = modal_header(title.to_string(), None, closable, pal, lang);
-    let mut d = dialog("modal-upload", 620.0, pal).child(header);
+    let mut d = dialog("modal-upload", 620.0, pal)
+        .child(header)
+        .accepts_extensions(&["sb3", "zip"])
+        .on_drop_files(|s: &mut State, files, tx: &mut Tx| s.files_dropped(files, tx))
+        .on_drop_rejected(|s: &mut State, _files, tx: &mut Tx| {
+            let delay = Duration::from_secs(UPLOAD_DROP_TOAST_SECS);
+            s.toast = Some(Toast {
+                text: t(s.lang, "drop.unsupported").to_string(),
+                kind: ToastKind::Info,
+            });
+            s.toast_deadline = Some(Instant::now() + delay);
+            tx.wake_after(delay);
+            tx.instant();
+        });
 
     match up.phase {
         UploadPhase::Picking => {
@@ -856,7 +880,7 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                                 s.upload_set_target_new(idx, tx)
                             }),
                     );
-                    if let Some(id) = c.project_id {
+                    if let Some(id) = c.project_id.filter(|&id| s.project_exists(id)) {
                         let id_s = id.to_string();
                         let update_label = tf(lang, "upload.mode_update", &[("id", id_s.as_str())]);
                         targets = targets.child(

@@ -40,16 +40,35 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(toast) = &s.toast {
         root = root.child(toast_view(toast, &pal));
     }
-    if s.drop_hover {
+    if s.drop_hover && s.phase == Phase::Explorer && s.modal.is_none() {
         root = root.child(drop_overlay(&pal, s.lang));
     }
 
-    root.accepts_extensions(&["sb3", "zip"])
-        .on_drop_files(|s: &mut State, files, tx: &mut Tx| s.files_dropped(files, tx))
+    root.on_drop_files(|s: &mut State, files, tx: &mut Tx| s.files_dropped(files, tx))
         .on_drop_hover_within(|s: &mut State, over, tx: &mut Tx| {
-            s.drop_hover = over;
-            tx.instant();
+            let hover = over
+                && s.phase == Phase::Explorer
+                && s.modal.is_none()
+                && paths_are_supported(tx.drag_paths());
+            if s.drop_hover != hover {
+                s.drop_hover = hover;
+                tx.instant();
+            }
         })
+}
+
+fn paths_are_supported(paths: Option<&[std::path::PathBuf]>) -> bool {
+    let Some(paths) = paths else {
+        return true;
+    };
+    if paths.is_empty() {
+        return true;
+    }
+    paths.iter().any(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sb3") || e.eq_ignore_ascii_case("zip"))
+    })
 }
 
 fn boot_view(s: &State, pal: &Palette) -> El {
