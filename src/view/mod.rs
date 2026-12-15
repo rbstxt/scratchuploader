@@ -77,7 +77,7 @@ fn paths_are_supported(paths: Option<&[std::path::PathBuf]>) -> bool {
 /// neutral bloom in light), non-interactive so drops and clicks pass straight to the root.
 fn ambient_backdrop(p: Paint) -> El {
     let (glow, max_a, mid_a) = if p.dark {
-        (rune_theme_opencode::brand(true), 0.14, 0.05)
+        (rune_theme_opencode::brand(true), 0.20, 0.07)
     } else {
         (p.k.c.text_base, 0.035, 0.012)
     };
@@ -86,8 +86,8 @@ fn ambient_backdrop(p: Paint) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(p.k.c.bg_base)
         .radial_gradient(
-            [0.5, 0.86],
-            [820.0, 420.0],
+            [0.5, 0.9],
+            [900.0, 460.0],
             [
                 (0.0, glow.alpha(max_a)),
                 (0.55, glow.alpha(mid_a)),
@@ -103,7 +103,7 @@ fn ambient_backdrop(p: Paint) -> El {
                     [0.5, 0.0],
                     [680.0, 320.0],
                     [
-                        (0.0, p.k.c.text_base.alpha(0.035)),
+                        (0.0, p.k.c.text_base.alpha(0.04)),
                         (1.0, Color::TRANSPARENT),
                     ],
                 ),

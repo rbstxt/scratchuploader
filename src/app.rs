@@ -2401,9 +2401,9 @@ fn demo_pixels(seed: u64) -> Pixels {
     // Medium-dark OKLCH duotone per project id with a soft glow, subtle band and fixed noise.
     let (w, h) = (256u32, 144u32);
     let hue = crate::theme::placeholder_hue(seed);
-    let a = rune::oklch(0.50, 0.07, hue);
-    let b = rune::oklch(0.34, 0.055, hue + 38.0);
-    let sheen = rune::oklch(0.68, 0.055, hue + 12.0);
+    let a = rune::oklch(0.62, 0.075, hue);
+    let b = rune::oklch(0.47, 0.065, hue + 38.0);
+    let sheen = rune::oklch(0.80, 0.06, hue + 12.0);
     let mut state = seed
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(0xA5A5_5A5A_1234_5678);

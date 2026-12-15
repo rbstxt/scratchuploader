@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use rune::{
     Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
+use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use super::widgets::{self, ButtonKind};
 use crate::app::{
@@ -24,6 +25,14 @@ const CONFIRM_BODY: TextStyle = TextStyle::new(13.5, 440.0).lh(20.0);
 const DONE_SUMMARY: TextStyle = TextStyle::new(14.0, 530.0).lh(20.0);
 const CHOICE_ON: TextStyle = TextStyle::new(12.5, 530.0).lh(18.0);
 const CHOICE_OFF: TextStyle = TextStyle::new(12.5, 440.0).lh(18.0);
+
+fn scroll_style(p: Paint) -> ScrollBarStyle {
+    ScrollBarStyle::scroll_view(p.k)
+        .thumb(p.k.c.text_faint)
+        .thumb_hover(p.k.c.text_muted)
+        .width(4.0)
+        .hover_width(6.0)
+}
 
 pub fn modal_view(s: &State, p: Paint, lang: Lang) -> El {
     let dialog: El = match &s.modal {
@@ -332,7 +341,8 @@ fn accounts_modal(s: &State, p: Paint, lang: Lang) -> El {
             .w_full()
             .max_h(360.0)
             .scroll(ScrollSpec::default())
-            .child(surface);
+            .child(surface)
+            .scroll_bar_styled(scroll_style(p));
         d = d.child(list);
     }
 
@@ -455,7 +465,7 @@ fn history_modal(s: &State, p: Paint, lang: Lang) -> El {
 
             list = list.child(entry);
         }
-        d = d.child(list);
+        d = d.child(list.scroll_bar_styled(scroll_style(p)));
     }
     d
 }
@@ -980,7 +990,7 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                     .child(content);
                 list = list.child(card);
             }
-            d = d.child(list);
+            d = d.child(list.scroll_bar_styled(scroll_style(p)));
 
             let back = widgets::quiet_button(
                 p,
@@ -1133,7 +1143,7 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                         );
                     list = list.child(item);
                 }
-                d = d.child(list);
+                d = d.child(list.scroll_bar_styled(scroll_style(p)));
             }
 
             d = d.child(row().w_full().justify_end().gap(8.0).child(widgets::button(

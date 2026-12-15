@@ -43,7 +43,7 @@ pub fn button_enabled(
         return danger_ghost_button(p, key, label, icon, enabled, press);
     }
     let variant = match kind {
-        ButtonKind::Primary => ButtonVariant::Contrast,
+        ButtonKind::Primary => ButtonVariant::Submit,
         ButtonKind::Secondary => ButtonVariant::Neutral,
         ButtonKind::Ghost => ButtonVariant::Ghost,
         ButtonKind::Danger => ButtonVariant::Danger,

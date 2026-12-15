@@ -5,6 +5,7 @@ use rune::{
     Align, Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text,
     text_input,
 };
+use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use crate::app::State;
 use crate::i18n::{t, tf};
@@ -21,6 +22,14 @@ use crate::view::widgets::{
     self, ButtonKind, button, button_enabled, checkbox, hairline, icon_button, icon_button_ghost,
     panel, quiet_button, section_label, tone_tag,
 };
+
+fn scroll_style(p: Paint) -> ScrollBarStyle {
+    ScrollBarStyle::scroll_view(p.k)
+        .thumb(p.k.c.text_faint)
+        .thumb_hover(p.k.c.text_muted)
+        .width(4.0)
+        .hover_width(6.0)
+}
 
 pub fn explorer_view(s: &State, p: Paint, lang: Lang) -> El {
     let vis = s.visible();
@@ -1013,7 +1022,8 @@ fn list_column(
                 .min_h(0.0)
                 .w_full()
                 .scroll(ScrollSpec::default())
-                .child(content),
+                .child(content)
+                .scroll_bar_styled(scroll_style(p)),
         )
 }
 
@@ -1113,7 +1123,8 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
                 .h(176.0)
                 .radius(p.k.radius.lg)
                 .fill(p.k.c.layer_02)
-                .pixels_fit(px, SurfaceFit::Fill)
+                .border(p.hair, p.k.c.border_muted)
+                .pixels_fit(px, SurfaceFit::Fit)
         } else {
             detail_placeholder(id, p)
         };
@@ -1320,7 +1331,8 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
                     .min_w(0.0)
                     .w_full()
                     .scroll(ScrollSpec::default())
-                    .child(body),
+                    .child(body)
+                    .scroll_bar_styled(scroll_style(p)),
             )
             .child(hairline(p, "detail-footer-rule").w_full())
             .child(footer);
