@@ -146,17 +146,19 @@ fn accounts_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                     .color(pal.text)
                     .truncate(),
             );
-            if current {
-                details = details.child(
-                    text(t(lang, "account.current").to_string())
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(pal.accent_text),
-                );
-            } else if acc.needs_login {
+            if acc.needs_login || acc.session_id.is_none() {
                 details = details.child(
                     text(t(lang, "login.account_needs_relogin").to_string())
                         .font(TextStyle::new(11.0, 500.0))
-                        .color(pal.warning_text),
+                        .color(pal.warning_text)
+                        .truncate(),
+                );
+            } else {
+                details = details.child(
+                    text(format!("#{}", acc.meta.user_id))
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(pal.text_3)
+                        .truncate(),
                 );
             }
             if let Some(err) = &acc.credential_error {
@@ -164,7 +166,7 @@ fn accounts_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                     text(err.clone())
                         .font(TextStyle::new(10.5, 450.0))
                         .color(pal.danger_text)
-                        .wrap(),
+                        .truncate(),
                 );
             }
 
@@ -346,6 +348,7 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                 .child(
                     row()
                         .w_full()
+                        .min_w(0.0)
                         .gap(8.0)
                         .center_y()
                         .child(
@@ -360,6 +363,7 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                                 .color(pal.text_3)
                                 .grow(1.0)
                                 .shrink()
+                                .min_w(0.0)
                                 .truncate_middle(),
                         ),
                 )

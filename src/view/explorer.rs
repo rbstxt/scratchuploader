@@ -593,6 +593,11 @@ fn project_card(s: &State, p: &Project, pal: &Palette, lang: Lang) -> El {
     let selected = s.selection.contains(&id);
     let badge_kind = Badge::of(p, s.tab);
     let badge_label = t(lang, badge_kind.label_key()).to_string();
+    let selected_fill = if pal.dark {
+        pal.surface_2
+    } else {
+        pal.accent_soft
+    };
 
     let mut check = el()
         .key(format!("check-{id}"))
@@ -625,17 +630,13 @@ fn project_card(s: &State, p: &Project, pal: &Palette, lang: Lang) -> El {
         .role("listitem")
         .w(196.0)
         .radius(12.0)
-        .fill(if selected {
-            pal.accent_soft
-        } else {
-            pal.surface
-        })
+        .fill(if selected { selected_fill } else { pal.surface })
         .border(
             if selected { 1.5 } else { 1.0 },
             if selected { pal.accent } else { pal.border },
         )
         .hover_fill(if selected {
-            pal.accent_soft
+            selected_fill
         } else {
             pal.surface_2
         })
@@ -772,7 +773,27 @@ fn center_view(s: &State, vis: &[&Project], pal: &Palette, lang: Lang, auth_issu
                         .font(TextStyle::new(12.5, 500.0))
                         .color(pal.text_2),
                 )
-        } else if s.lists_error.is_some() && s.tab_projects().is_empty() && !auth_issue {
+        } else if auth_issue && s.tab_projects().is_empty() {
+            col()
+                .key("grid-auth-error")
+                .w_full()
+                .padding(56.0)
+                .gap(10.0)
+                .center()
+                .child(icon(Icon::Warning, pal.danger_text, 28.0))
+                .child(
+                    text(t(lang, "error.auth_expired").to_string())
+                        .font(TextStyle::new(12.5, 500.0))
+                        .color(pal.text_2)
+                        .max_w(380.0)
+                        .wrap(),
+                )
+                .child(
+                    button(t(lang, "account.relogin"), ButtonKind::Primary, pal)
+                        .key("grid-relogin")
+                        .on_press(|s: &mut State, tx: &mut Tx| s.relogin_active(tx)),
+                )
+        } else if s.lists_error.is_some() && s.tab_projects().is_empty() {
             let err = s
                 .lists_error
                 .clone()
@@ -917,44 +938,59 @@ fn stat_card(value: String, label: String, pal: &Palette) -> El {
     col()
         .grow(1.0)
         .shrink()
-        .padding(8.0)
+        .min_w(0.0)
+        .padding(7.0)
         .gap(2.0)
         .radius(8.0)
         .fill(pal.surface)
         .border(1.0, pal.border)
         .child(
             text(value)
-                .font(TextStyle::new(14.0, 650.0))
+                .font(TextStyle::new(13.5, 650.0))
                 .color(pal.text),
         )
         .child(
             text(label)
-                .font(TextStyle::new(10.0, 500.0))
+                .font(TextStyle::new(9.5, 500.0))
                 .color(pal.text_3)
                 .truncate(),
         )
 }
 
 fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
-    let mut body = col()
-        .key("detail-scroll")
-        .grow(1.0)
+    let mut pane = col()
+        .key("detail-pane")
+        .w(292.0)
+        .min_w(292.0)
+        .h_full()
         .min_h(0.0)
-        .w_full()
-        .padding(16.0)
-        .gap(12.0)
-        .scroll(ScrollSpec::default());
+        .fill(pal.bg_soft)
+        .child(
+            row().w_full().h(42.0).px(16.0).center_y().child(
+                text(t(lang, "detail.title").to_string())
+                    .font(TextStyle::new(11.5, 600.0))
+                    .color(pal.text_2),
+            ),
+        )
+        .child(el().w_full().h(1.0).fill(pal.border));
 
     if let Some(p) = s.focused_project() {
         let id = p.id;
         let badge_kind = Badge::of(p, s.tab);
         let badge_label = t(lang, badge_kind.label_key()).to_string();
 
-        body = body
-            .child(thumbnail_tile(s, p, pal, 190.0, 10.0))
+        let body = col()
+            .key("detail-scroll")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .padding(16.0)
+            .gap(10.0)
+            .scroll(ScrollSpec::default())
+            .child(thumbnail_tile(s, p, pal, 150.0, 10.0))
             .child(
                 text(p.title.clone())
-                    .font(TextStyle::new(17.0, 650.0))
+                    .font(TextStyle::new(16.5, 650.0))
                     .color(pal.text)
                     .wrap(),
             )
@@ -997,7 +1033,7 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
             .child(
                 col()
                     .w_full()
-                    .gap(6.0)
+                    .gap(5.0)
                     .child(meta_row(
                         t(lang, "detail.id").to_string(),
                         format!("#{}", p.id),
@@ -1064,12 +1100,7 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
                                 format_number(p.love_count),
                                 t(lang, "detail.loves").to_string(),
                                 pal,
-                            )),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(6.0)
+                            ))
                             .child(stat_card(
                                 format_number(p.favorite_count),
                                 t(lang, "detail.favorites").to_string(),
@@ -1081,22 +1112,29 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
                                 pal,
                             )),
                     ),
+            );
+
+        let footer = col()
+            .key("detail-footer")
+            .w_full()
+            .padding(14.0)
+            .gap(8.0)
+            .child(
+                button_with_icon(
+                    t(lang, "detail.download"),
+                    ButtonKind::Primary,
+                    Icon::Download,
+                    pal,
+                )
+                .key("detail-download")
+                .w_full()
+                .on_press(move |s: &mut State, tx: &mut Tx| s.download_single(id, tx)),
             )
             .child(
-                col()
+                row()
                     .w_full()
                     .gap(8.0)
-                    .child(
-                        button_with_icon(
-                            t(lang, "detail.download"),
-                            ButtonKind::Secondary,
-                            Icon::Download,
-                            pal,
-                        )
-                        .key("detail-download")
-                        .w_full()
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.download_single(id, tx)),
-                    )
+                    .center_y()
                     .child(
                         button_with_icon(
                             t(lang, "detail.open_scratch"),
@@ -1104,56 +1142,49 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
                             Icon::External,
                             pal,
                         )
-                        .key("detail-open")
-                        .w_full()
+                        .key("detail-open-scratch")
+                        .grow(1.0)
                         .on_press(move |s: &mut State, tx: &mut Tx| s.open_in_scratch(id, tx)),
                     )
                     .child(
-                        button_with_icon(
-                            t(lang, "detail.edit"),
-                            ButtonKind::Ghost,
-                            Icon::Pencil,
-                            pal,
-                        )
-                        .key("detail-edit")
-                        .w_full()
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx)),
+                        icon_button(Icon::Pencil, t(lang, "detail.edit"), pal)
+                            .label(t(lang, "detail.edit").to_string())
+                            .key("detail-edit")
+                            .on_press(move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx)),
                     ),
             );
+
+        pane = pane
+            .child(body)
+            .child(el().w_full().h(1.0).fill(pal.border))
+            .child(footer);
     } else {
-        body = body.child(
+        pane = pane.child(
             col()
-                .key("detail-empty")
+                .key("detail-empty-wrap")
+                .grow(1.0)
+                .min_h(0.0)
                 .w_full()
-                .padding(8.0)
-                .gap(10.0)
                 .center()
-                .child(icon(Icon::Info, pal.text_3, 24.0))
+                .padding(16.0)
                 .child(
-                    text(t(lang, "detail.select_hint").to_string())
-                        .font(TextStyle::new(12.0, 450.0))
-                        .color(pal.text_2)
-                        .wrap(),
+                    col()
+                        .key("detail-empty")
+                        .max_w(230.0)
+                        .gap(10.0)
+                        .center()
+                        .child(icon(Icon::Info, pal.text_3, 24.0))
+                        .child(
+                            text(t(lang, "detail.select_hint").to_string())
+                                .font(TextStyle::new(12.0, 450.0))
+                                .color(pal.text_2)
+                                .wrap(),
+                        ),
                 ),
         );
     }
 
-    col()
-        .key("detail-pane")
-        .w(292.0)
-        .min_w(292.0)
-        .h_full()
-        .min_h(0.0)
-        .fill(pal.bg_soft)
-        .child(
-            row().w_full().h(42.0).px(16.0).center_y().child(
-                text(t(lang, "detail.title").to_string())
-                    .font(TextStyle::new(11.5, 600.0))
-                    .color(pal.text_2),
-            ),
-        )
-        .child(el().w_full().h(1.0).fill(pal.border))
-        .child(body)
+    pane
 }
 
 // ---------------------------------------------------------------------- status bar

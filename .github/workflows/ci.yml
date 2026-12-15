@@ -90,8 +90,8 @@ jobs:
           mkdir -p target/snaps
           scenes=(
             login gate explorer selected trash confirm-delete
-            upload upload-done accounts history settings edit
-            offline empty search-empty auth-error
+            upload upload-uploading upload-done accounts history settings edit
+            offline empty search-empty auth-error toast
           )
           for scene in "${scenes[@]}"; do
             echo "Rendering $scene (light)"

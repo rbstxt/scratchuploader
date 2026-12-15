@@ -2335,6 +2335,15 @@ fn scene_explorer(s: &mut State) {
     seed_explorer(s);
 }
 
+fn scene_toast(s: &mut State) {
+    seed_explorer(s);
+    s.toast = Some(Toast {
+        text: t(Lang::Ja, "toast.refreshed").to_string(),
+        kind: ToastKind::Info,
+    });
+    s.toast_deadline = None;
+}
+
 fn scene_selected(s: &mut State) {
     seed_explorer(s);
     let ids: Vec<u64> = s.visible().iter().map(|p| p.id).collect();
@@ -2429,6 +2438,19 @@ fn scene_upload(s: &mut State) {
     }));
 }
 
+fn scene_upload_uploading(s: &mut State) {
+    seed_explorer(s);
+    s.modal = Some(Modal::Upload(UploadState {
+        phase: UploadPhase::Uploading,
+        candidates: Vec::new(),
+        results: Vec::new(),
+        auth_failed: false,
+        error: None,
+        preparing: false,
+        progress: Some((1, 3, "Beat Maker".to_string())),
+    }));
+}
+
 fn scene_upload_done(s: &mut State) {
     seed_explorer(s);
     let update_id = DEMO_UPDATE_ID;
@@ -2481,7 +2503,7 @@ fn demo_history() -> HistoryFile {
             HistoryEntry {
                 id: "h1".to_string(),
                 time: "2026-12-15T14:10:00.000Z".to_string(),
-                path: "/Users/demo/Downloads/scratchuploder-alice-20261215-1410.zip".to_string(),
+                path: "~/Downloads/scratchuploder-alice-20261215-1410.zip".to_string(),
                 account: DEMO_ACCOUNT.to_string(),
                 kind: "zip".to_string(),
                 count: 3,
@@ -2495,7 +2517,7 @@ fn demo_history() -> HistoryFile {
             HistoryEntry {
                 id: "h2".to_string(),
                 time: "2026-12-13T09:25:00.000Z".to_string(),
-                path: "/Users/demo/Downloads/1004_Beat Maker.sb3".to_string(),
+                path: "~/Downloads/1004_Beat Maker.sb3".to_string(),
                 account: DEMO_ACCOUNT.to_string(),
                 kind: "single".to_string(),
                 count: 1,
@@ -2505,7 +2527,7 @@ fn demo_history() -> HistoryFile {
             HistoryEntry {
                 id: "h3".to_string(),
                 time: "2026-12-10T18:45:00.000Z".to_string(),
-                path: "/Users/demo/Downloads/scratchuploder-alice-20261210-1845.zip".to_string(),
+                path: "~/Downloads/scratchuploder-alice-20261210-1845.zip".to_string(),
                 account: DEMO_ACCOUNT.to_string(),
                 kind: "zip".to_string(),
                 count: 2,
@@ -2603,7 +2625,9 @@ pub const SCENES: &'static [(&'static str, fn(&mut State))] = &[
     ("trash", scene_trash),
     ("confirm-delete", scene_confirm_delete),
     ("upload", scene_upload),
+    ("upload-uploading", scene_upload_uploading),
     ("upload-done", scene_upload_done),
+    ("toast", scene_toast),
     ("accounts", scene_accounts),
     ("history", scene_history),
     ("settings", scene_settings),
