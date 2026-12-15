@@ -1,0 +1,536 @@
+//! App-level data model shared by the UI, the archive helpers and the backend.
+//! Nothing here touches the network, the filesystem or Rune, so it is cheap to unit test.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use scapi::{Project, ProjectKind};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    #[default]
+    Ja,
+    En,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub lang: Lang,
+    pub theme: ThemePref,
+    pub last_account: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthKind {
+    Password,
+    Session,
+}
+
+/// Non-secret account bookkeeping. The session secret lives in the OS credential store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountMeta {
+    pub username: String,
+    pub user_id: u64,
+    pub auth: AuthKind,
+    /// Unix seconds when the account was first added.
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountIndex {
+    pub accounts: Vec<AccountMeta>,
+    pub active: Option<String>,
+}
+
+impl AccountIndex {
+    pub fn find(&self, username: &str) -> Option<&AccountMeta> {
+        self.accounts
+            .iter()
+            .find(|a| a.username.eq_ignore_ascii_case(username))
+    }
+
+    pub fn upsert(&mut self, meta: AccountMeta) {
+        if let Some(existing) = self
+            .accounts
+            .iter_mut()
+            .find(|a| a.username.eq_ignore_ascii_case(&meta.username))
+        {
+            existing.user_id = meta.user_id;
+            existing.auth = meta.auth;
+            if existing.username != meta.username {
+                existing.username = meta.username;
+            }
+        } else {
+            self.accounts.push(meta);
+        }
+    }
+
+    pub fn remove(&mut self, username: &str) -> bool {
+        let before = self.accounts.len();
+        self.accounts
+            .retain(|a| !a.username.eq_ignore_ascii_case(username));
+        if self
+            .active
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case(username))
+        {
+            self.active = self.accounts.first().map(|a| a.username.clone());
+        }
+        self.accounts.len() != before
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SortKey {
+    #[default]
+    Modified,
+    Title,
+    Id,
+    Views,
+}
+
+impl SortKey {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Modified => Self::Title,
+            Self::Title => Self::Id,
+            Self::Id => Self::Views,
+            Self::Views => Self::Modified,
+        }
+    }
+
+    /// The direction a key naturally wants when first picked.
+    pub fn default_asc(self) -> bool {
+        match self {
+            Self::Title => true,
+            _ => false,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Modified => "sort.modified",
+            Self::Title => "sort.title",
+            Self::Id => "sort.id",
+            Self::Views => "sort.views",
+        }
+    }
+}
+
+/// Filter by title or numeric id, then sort. Returns references so the caller keeps ownership.
+pub fn visible_projects<'a>(
+    projects: &'a [Project],
+    query: &str,
+    sort: SortKey,
+    asc: bool,
+) -> Vec<&'a Project> {
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<&Project> = projects
+        .iter()
+        .filter(|p| {
+            if needle.is_empty() {
+                return true;
+            }
+            p.title.to_lowercase().contains(&needle) || p.id.to_string().contains(&needle)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ord = match sort {
+            SortKey::Modified => cmp_opt_date(&a.modified_at, &b.modified_at),
+            SortKey::Title => cmp_title(&a.title, &b.title),
+            SortKey::Id => a.id.cmp(&b.id),
+            SortKey::Views => a.view_count.cmp(&b.view_count),
+        };
+        let ord = if sort == SortKey::Modified && a.modified_at.is_none() && b.modified_at.is_some() {
+            // Missing dates stay last regardless of direction.
+            if asc { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less }
+        } else if sort == SortKey::Modified && a.modified_at.is_some() && b.modified_at.is_none() {
+            if asc { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
+        } else if asc {
+            ord
+        } else {
+            ord.reverse()
+        };
+        // Stable tiebreak on id keeps ordering deterministic for equal keys.
+        ord.then_with(|| if asc { a.id.cmp(&b.id) } else { b.id.cmp(&a.id) })
+    });
+    out
+}
+
+/// Every My Stuff tab, in the order the sidebar shows them.
+pub const PROJECT_KINDS: [ProjectKind; 4] = [
+    ProjectKind::All,
+    ProjectKind::Shared,
+    ProjectKind::NotShared,
+    ProjectKind::Trashed,
+];
+
+fn cmp_title(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+/// Missing dates sort before real ones in ascending order (so last when descending).
+fn cmp_opt_date(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering {
+    match (a.as_deref(), b.as_deref()) {
+        (Some(a), Some(b)) => a.cmp(b),
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Cached project list for one account, keyed by tab segment ("all", "shared", ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheFile {
+    pub username: String,
+    pub fetched_at: String,
+    pub tabs: BTreeMap<String, Vec<CachedProject>>,
+}
+
+/// Serializable mirror of `scapi::Project` (kept local so cache files are versioned here).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedProject {
+    pub id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub public: bool,
+    #[serde(default)]
+    pub trashed: bool,
+    #[serde(default)]
+    pub thumbnail_url: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub modified_at: Option<String>,
+    #[serde(default)]
+    pub shared_at: Option<String>,
+    #[serde(default)]
+    pub view_count: u64,
+    #[serde(default)]
+    pub favorite_count: u64,
+    #[serde(default)]
+    pub love_count: u64,
+    #[serde(default)]
+    pub remix_count: u64,
+    #[serde(default)]
+    pub author: String,
+}
+
+impl From<&Project> for CachedProject {
+    fn from(p: &Project) -> Self {
+        Self {
+            id: p.id,
+            title: p.title.clone(),
+            description: p.description.clone(),
+            instructions: p.instructions.clone(),
+            public: p.public,
+            trashed: p.trashed,
+            thumbnail_url: p.thumbnail_url.clone(),
+            created_at: p.created_at.clone(),
+            modified_at: p.modified_at.clone(),
+            shared_at: p.shared_at.clone(),
+            view_count: p.view_count,
+            favorite_count: p.favorite_count,
+            love_count: p.love_count,
+            remix_count: p.remix_count,
+            author: p.author.clone(),
+        }
+    }
+}
+
+impl From<CachedProject> for Project {
+    fn from(p: CachedProject) -> Self {
+        Self {
+            id: p.id,
+            title: p.title,
+            description: p.description,
+            instructions: p.instructions,
+            public: p.public,
+            trashed: p.trashed,
+            thumbnail_url: p.thumbnail_url,
+            created_at: p.created_at,
+            modified_at: p.modified_at,
+            shared_at: p.shared_at,
+            view_count: p.view_count,
+            favorite_count: p.favorite_count,
+            love_count: p.love_count,
+            remix_count: p.remix_count,
+            author: p.author,
+        }
+    }
+}
+
+impl CacheFile {
+    pub fn from_tabs(
+        username: &str,
+        fetched_at: &str,
+        tabs: &BTreeMap<ProjectKind, Vec<Project>>,
+    ) -> Self {
+        Self {
+            username: username.to_string(),
+            fetched_at: fetched_at.to_string(),
+            tabs: tabs
+                .iter()
+                .map(|(kind, list)| {
+                    (
+                        kind.list_segment().to_string(),
+                        list.iter().map(CachedProject::from).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn to_tabs(&self) -> BTreeMap<ProjectKind, Vec<Project>> {
+        let mut out = BTreeMap::new();
+        for kind in PROJECT_KINDS {
+            let list = self
+                .tabs
+                .get(kind.list_segment())
+                .map(|list| list.iter().cloned().map(Project::from).collect())
+                .unwrap_or_default();
+            out.insert(kind, list);
+        }
+        out
+    }
+}
+
+/// Visual state of a project relative to its tab, used for badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Shared,
+    Unshared,
+    Trash,
+}
+
+impl Badge {
+    pub fn of(project: &Project, tab: ProjectKind) -> Self {
+        if tab == ProjectKind::Trashed || project.trashed {
+            Self::Trash
+        } else if project.public {
+            Self::Shared
+        } else {
+            Self::Unshared
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Shared => "badge.shared",
+            Self::Unshared => "badge.unshared",
+            Self::Trash => "badge.trash",
+        }
+    }
+}
+
+/// Bulk operation available from the selection bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkAction {
+    Share,
+    Unshare,
+    Trash,
+    Restore,
+    DeleteForever,
+}
+
+impl BulkAction {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Share => "bulk.share",
+            Self::Unshare => "bulk.unshare",
+            Self::Trash => "bulk.trash",
+            Self::Restore => "bulk.restore",
+            Self::DeleteForever => "bulk.delete",
+        }
+    }
+}
+
+/// One row of the backup history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    /// ISO-8601 timestamp.
+    pub time: String,
+    pub path: String,
+    pub account: String,
+    /// "zip" or "single"
+    pub kind: String,
+    pub count: usize,
+    #[serde(default)]
+    pub project_ids: Vec<u64>,
+    #[serde(default)]
+    pub titles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryFile {
+    pub entries: Vec<HistoryEntry>,
+}
+
+/// Format an ISO-8601 UTC timestamp for compact UI display: "2026-12-15 14:03".
+pub fn format_iso_short(iso: &str) -> String {
+    let bytes = iso.as_bytes();
+    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && (bytes[10] == b'T' || bytes[10] == b' ') {
+        format!("{} {}", &iso[0..10], &iso[11..16])
+    } else {
+        iso.to_string()
+    }
+}
+
+/// Human-friendly relative time from an ISO timestamp against "now" (ISO/epoch millis).
+pub fn relative_time(iso: &str, now_ms: i64, lang: Lang) -> String {
+    let Some(ts) = parse_iso_to_ms(iso) else {
+        return iso.to_string();
+    };
+    let diff_s = ((now_ms - ts) / 1000).max(0);
+    match diff_s {
+        0..60 => crate::i18n::t(lang, "time.just_now").to_string(),
+        60..3600 => crate::i18n::t(lang, "time.minutes_ago")
+            .replace("{n}", &(diff_s / 60).to_string()),
+        3600..86400 => crate::i18n::t(lang, "time.hours_ago")
+            .replace("{n}", &(diff_s / 3600).to_string()),
+        _ => {
+            let days = diff_s / 86400;
+            if days < 30 {
+                crate::i18n::t(lang, "time.days_ago").replace("{n}", &days.to_string())
+            } else {
+                format_iso_short(iso)
+            }
+        }
+    }
+}
+
+/// Parse "YYYY-MM-DDTHH:MM:SS(.fff)Z" without pulling a date parser into the model.
+pub fn parse_iso_to_ms(iso: &str) -> Option<i64> {
+    let d = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
+    Some(d.timestamp_millis())
+}
+
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(id: u64, title: &str, public: bool, modified: Option<&str>, views: u64) -> Project {
+        Project {
+            id,
+            title: title.to_string(),
+            public,
+            modified_at: modified.map(str::to_string),
+            view_count: views,
+            ..Project::default()
+        }
+    }
+
+    #[test]
+    fn filter_matches_title_case_insensitively_and_id() {
+        let items = vec![
+            p(101, "Space Race", true, None, 3),
+            p(202, "Ocean Quiz", false, None, 9),
+        ];
+        assert_eq!(visible_projects(&items, "space", SortKey::Id, true).len(), 1);
+        assert_eq!(visible_projects(&items, "OCEAN", SortKey::Id, true)[0].id, 202);
+        assert_eq!(visible_projects(&items, "10", SortKey::Id, true)[0].id, 101);
+        assert!(visible_projects(&items, "zzz", SortKey::Id, true).is_empty());
+    }
+
+    #[test]
+    fn sorting_modified_defaults_newest_first_and_missing_last() {
+        let items = vec![
+            p(1, "Old", true, Some("2024-01-01T00:00:00.000Z"), 5),
+            p(2, "New", true, Some("2025-01-01T00:00:00.000Z"), 1),
+            p(3, "None", true, None, 9),
+        ];
+        let out = visible_projects(&items, "", SortKey::Modified, false);
+        let ids: Vec<u64> = out.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![2, 1, 3]);
+        let out = visible_projects(&items, "", SortKey::Modified, true);
+        let ids: Vec<u64> = out.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn sorting_title_and_views() {
+        let items = vec![
+            p(1, "banana", true, None, 5),
+            p(2, "Apple", true, None, 50),
+            p(3, "cherry", true, None, 20),
+        ];
+        let by_title = visible_projects(&items, "", SortKey::Title, true);
+        let ids: Vec<u64> = by_title.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![2, 1, 3]);
+        let by_views = visible_projects(&items, "", SortKey::Views, false);
+        let ids: Vec<u64> = by_views.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn cache_round_trip_preserves_projects() {
+        let mut tabs = BTreeMap::new();
+        tabs.insert(ProjectKind::Shared, vec![p(7, "Hello", true, Some("2025-02-02T10:00:00.000Z"), 12)]);
+        tabs.insert(ProjectKind::Trashed, vec![p(8, "Bye", false, None, 0)]);
+        let file = CacheFile::from_tabs("alice", "2025-02-02T10:00:00.000Z", &tabs);
+        let json = serde_json::to_string(&file).unwrap();
+        let back: CacheFile = serde_json::from_str(&json).unwrap();
+        let restored = back.to_tabs();
+        assert_eq!(restored[&ProjectKind::Shared][0].title, "Hello");
+        assert_eq!(restored[&ProjectKind::Trashed][0].id, 8);
+        assert!(restored[&ProjectKind::All].is_empty());
+    }
+
+    #[test]
+    fn account_index_upsert_and_remove() {
+        let mut idx = AccountIndex::default();
+        idx.upsert(AccountMeta { username: "Alice".into(), user_id: 1, auth: AuthKind::Password, added_at: 1 });
+        idx.upsert(AccountMeta { username: "alice".into(), user_id: 2, auth: AuthKind::Session, added_at: 2 });
+        assert_eq!(idx.accounts.len(), 1);
+        assert_eq!(idx.accounts[0].user_id, 2);
+        idx.upsert(AccountMeta { username: "bob".into(), user_id: 3, auth: AuthKind::Session, added_at: 3 });
+        idx.active = Some("bob".into());
+        assert!(idx.remove("BOB"));
+        assert_eq!(idx.active.as_deref(), Some("Alice"));
+        assert!(!idx.remove("nobody"));
+    }
+
+    #[test]
+    fn iso_short_format() {
+        assert_eq!(format_iso_short("2026-12-15T14:03:22.123Z"), "2026-12-15 14:03");
+        assert_eq!(format_iso_short("n/a"), "n/a");
+    }
+
+    #[test]
+    fn sort_key_cycle_and_title_default_direction() {
+        assert_eq!(SortKey::Modified.next(), SortKey::Title);
+        assert!(SortKey::Title.default_asc());
+        assert!(!SortKey::Modified.default_asc());
+    }
+}

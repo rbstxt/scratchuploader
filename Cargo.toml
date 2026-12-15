@@ -1,0 +1,35 @@
+[package]
+name = "scratchuploader"
+version = "0.1.0"
+edition = "2024"
+description = "ScratchUploder — a clean, fast Scratch project manager built with Rune"
+license = "MIT"
+default-run = "scratchuploader"
+
+[workspace]
+members = ["crates/scapi"]
+resolver = "2"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+scapi = { path = "crates/scapi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+# Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev
+# as `rune` in Rune's root Cargo.toml.
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
