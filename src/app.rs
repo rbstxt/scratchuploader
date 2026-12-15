@@ -2397,24 +2397,53 @@ fn seed_projects() -> BTreeMap<ProjectKind, Vec<Project>> {
 }
 
 fn demo_pixels(seed: u64) -> Pixels {
-    let (w, h) = (160u32, 90u32);
+    // Muted, low-chroma cover art that sits calmly on both light and dark panels.
+    // Medium-dark OKLCH duotone per project id with a soft glow, subtle band and fixed noise.
+    let (w, h) = (256u32, 144u32);
     let hue = crate::theme::placeholder_hue(seed);
-    let a = rune::oklch(0.74, 0.11, hue);
-    let b = rune::oklch(0.46, 0.13, hue + 38.0);
+    let a = rune::oklch(0.50, 0.07, hue);
+    let b = rune::oklch(0.34, 0.055, hue + 38.0);
+    let sheen = rune::oklch(0.68, 0.055, hue + 12.0);
+    let mut state = seed
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(0xA5A5_5A5A_1234_5678);
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         let ty = y as f32 / (h - 1) as f32;
         for x in 0..w {
             let tx = x as f32 / (w - 1) as f32;
-            let m = (ty * 0.65 + tx * 0.35).clamp(0.0, 1.0);
-            let r = a.r + (b.r - a.r) * m;
-            let g = a.g + (b.g - a.g) * m;
-            let bl = a.b + (b.b - a.b) * m;
-            let alpha = a.a + (b.a - a.a) * m;
+            let diag = (ty * 0.65 + tx * 0.35).clamp(0.0, 1.0);
+
+            // Soft radial highlight drifting near the upper-left of each tile.
+            let dx = (tx - 0.28) / 0.55;
+            let dy = (ty - 0.22) / 0.62;
+            let glow = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            let glow = glow * glow * 0.28;
+
+            // Faint diagonal sheen band for a hint of depth.
+            let band = ((tx * 3.1 + ty * 1.7 + hue * 0.01).sin() * 0.5 + 0.5) * 0.05;
+
+            let mut r = a.r + (b.r - a.r) * diag;
+            let mut g = a.g + (b.g - a.g) * diag;
+            let mut bl = a.b + (b.b - a.b) * diag;
+            let mix = (glow + band).clamp(0.0, 0.55);
+            r += (sheen.r - r) * mix;
+            g += (sheen.g - g) * mix;
+            bl += (sheen.b - bl) * mix;
+
+            // Deterministic per-pixel grain (xorshift), very low amplitude.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let grain = ((state >> 32) as u32 as f32 / u32::MAX as f32 - 0.5) * 0.022;
+            r += grain;
+            g += grain;
+            bl += grain;
+
             rgba.push((r.clamp(0.0, 1.0) * 255.0).round() as u8);
             rgba.push((g.clamp(0.0, 1.0) * 255.0).round() as u8);
             rgba.push((bl.clamp(0.0, 1.0) * 255.0).round() as u8);
-            rgba.push((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+            rgba.push(255);
         }
     }
     Pixels::from_rgba(w, h, rgba)
@@ -2459,7 +2488,9 @@ fn seed_explorer(s: &mut State) {
     s.focused = None;
     s.anchor = None;
     s.thumbs.clear();
-    for id in [1001u64, 1002, 1003, 1004] {
+    for id in [
+        1001u64, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011,
+    ] {
         s.thumbs.insert(id, demo_pixels(id));
     }
     s.thumb_pending.clear();

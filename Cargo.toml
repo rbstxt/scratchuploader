@@ -11,7 +11,9 @@ members = ["crates/scapi"]
 resolver = "2"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 scapi = { path = "crates/scapi" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,8 +30,8 @@ incremental = true
 # Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev
 # as `rune` in Rune's root Cargo.toml.
 [patch.crates-io]
-wgpu = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a87b9ea0019e962026148e7c13fd2cd8b6b77c7a" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }

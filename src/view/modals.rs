@@ -2,93 +2,152 @@
 
 use std::time::{Duration, Instant};
 
-use rune::tok::type_;
 use rune::{
     Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
 
-use super::widgets::{
-    BadgeKind, ButtonKind, badge, button, button_with_icon, icon_button, progress_bar,
-    segmented_option, style_input,
-};
+use super::widgets::{self, ButtonKind};
 use crate::app::{
     ConfirmState, EditState, Modal, State, Toast, ToastKind, UploadPhase, UploadState,
 };
 use crate::backend::UploadTarget;
 use crate::i18n::{t, tf};
-use crate::icons::{Icon, icon};
+use crate::icons as ic;
 use crate::model::{BulkAction, Lang, ThemePref, format_iso_short};
-use crate::theme::Palette;
+use crate::theme::{BODY, DESCRIPTION, DISPLAY, META, Paint, ROW_TITLE, SECTION, STRONG, Tone};
 
 const UPLOAD_DROP_TOAST_SECS: u64 = 4;
 
-pub fn modal_view(s: &State, pal: &Palette, lang: Lang) -> El {
+const SUBTLE: TextStyle = TextStyle::new(11.5, 440.0).lh(16.0);
+const LABEL: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
+const CONFIRM_BODY: TextStyle = TextStyle::new(13.5, 440.0).lh(20.0);
+const DONE_SUMMARY: TextStyle = TextStyle::new(14.0, 530.0).lh(20.0);
+const CHOICE_ON: TextStyle = TextStyle::new(12.5, 530.0).lh(18.0);
+const CHOICE_OFF: TextStyle = TextStyle::new(12.5, 440.0).lh(18.0);
+
+pub fn modal_view(s: &State, p: Paint, lang: Lang) -> El {
     let dialog: El = match &s.modal {
-        Some(Modal::Accounts) => accounts_modal(s, pal, lang),
-        Some(Modal::History) => history_modal(s, pal, lang),
-        Some(Modal::Settings) => settings_modal(s, pal, lang),
-        Some(Modal::Confirm(confirm)) => confirm_modal(confirm, pal, lang),
-        Some(Modal::Upload(up)) => upload_modal(s, up, pal, lang),
-        Some(Modal::Edit(edit)) => edit_modal(edit, pal, lang),
+        Some(Modal::Accounts) => accounts_modal(s, p, lang),
+        Some(Modal::History) => history_modal(s, p, lang),
+        Some(Modal::Settings) => settings_modal(s, p, lang),
+        Some(Modal::Confirm(confirm)) => confirm_modal(confirm, p, lang),
+        Some(Modal::Upload(up)) => upload_modal(s, up, p, lang),
+        Some(Modal::Edit(edit)) => edit_modal(edit, p, lang),
         None => el(),
     };
 
     el().key("modal-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .fill(pal.overlay)
+        .fill(p.k.c.scrim)
         .child(dialog)
 }
 
-fn dialog(key: &str, width: f32, pal: &Palette) -> El {
-    col()
+/// A raised rounded dialog sheet with elevated shadows and modal dismissal wiring.
+fn sheet(p: Paint, key: &str, width: f32) -> El {
+    let mut d = col()
         .key(key)
         .role("dialog")
         .w(width)
-        .radius(14.0)
-        .fill(pal.surface)
-        .border(1.0, pal.border)
-        .shadow(16.0, 36.0, pal.shadow)
+        .radius(p.k.radius.xl)
+        .fill(p.k.c.surface_base)
+        .border(p.hair, p.k.c.border_muted)
         .padding(20.0)
-        .gap(14.0)
-        .modal_tx(true, State::request_close_modal)
+        .gap(14.0);
+    for shadow in &p.k.elevation.floating {
+        d = d.box_shadow(*shadow);
+    }
+    d.modal_tx(true, State::request_close_modal)
         .on_escape(State::request_close_modal)
 }
 
-fn modal_header(
-    title: String,
-    subtitle: Option<String>,
-    closable: bool,
-    pal: &Palette,
-    lang: Lang,
-) -> El {
-    let mut titles = col().grow(1.0).shrink().gap(4.0).child(
-        text(title)
-            .font(TextStyle::new(16.0, 650.0))
-            .color(pal.text),
+/// The sheet's title block: display title, optional description and an optional close button.
+fn header(p: Paint, lang: Lang, title: &str, subtitle: Option<String>, closable: bool) -> El {
+    let mut titles = col().grow(1.0).shrink().gap(3.0).child(
+        text(title.to_string())
+            .role("heading")
+            .level(2)
+            .font(DISPLAY)
+            .color(p.text()),
     );
     if let Some(sub) = subtitle {
-        titles = titles.child(
-            text(sub)
-                .font(TextStyle::new(11.5, 450.0))
-                .color(pal.text_2)
-                .wrap(),
-        );
+        titles = titles.child(text(sub).font(DESCRIPTION).color(p.muted()).wrap());
     }
-    let mut header = row()
+    let mut h = row()
         .w_full()
         .justify_between()
         .gap(12.0)
         .center_y()
         .child(titles);
     if closable {
-        header = header.child(
-            icon_button(Icon::Close, t(lang, "action.close"), pal)
-                .key("modal-close")
-                .on_press(|s: &mut State, tx: &mut Tx| s.request_close_modal(tx)),
-        );
+        h = h.child(widgets::icon_button_ghost(
+            p,
+            "modal-close",
+            ic::CLOSE,
+            t(lang, "action.close"),
+            |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
+        ));
     }
-    header
+    h
+}
+
+/// A quiet inset group surface whose rows are separated by hairlines.
+fn group(p: Paint, key: &str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .radius(p.k.radius.lg)
+        .fill(p.k.c.layer_01)
+        .border(p.hair, p.k.c.border_muted)
+}
+
+/// A tinted inline error panel in the danger tone.
+fn callout(p: Paint, key: &str, message: String) -> El {
+    let d = &p.k.c.danger;
+    col()
+        .key(key)
+        .w_full()
+        .padding(10.0)
+        .radius(p.k.radius.md)
+        .fill(d.bg)
+        .border(p.hair, d.border)
+        .child(text(message).font(DESCRIPTION).color(d.fg).wrap())
+}
+
+/// A compact segmented choice (language, appearance, upload target).
+fn choice(p: Paint, key: &str, label: &str, active: bool) -> El {
+    let mut c = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(30.0)
+        .px(12.0)
+        .center()
+        .radius(p.k.radius.md)
+        .border(
+            p.hair,
+            if active {
+                p.k.c.border_strong
+            } else {
+                p.k.c.border_muted
+            },
+        )
+        .fill(if active {
+            p.k.c.layer_04
+        } else {
+            Color::TRANSPARENT
+        });
+    if !active {
+        c = c.hover_fill(p.k.c.hover);
+    }
+    c.child(
+        text(label.to_string())
+            .font(if active { CHOICE_ON } else { CHOICE_OFF })
+            .color(if active { p.text() } else { p.muted() }),
+    )
 }
 
 fn initial_of(name: &str) -> String {
@@ -98,90 +157,70 @@ fn initial_of(name: &str) -> String {
     }
 }
 
-fn callout(key: &str, message: String, fg: Color, bg: Color, pal: &Palette) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .padding(10.0)
-        .radius(8.0)
-        .fill(bg)
-        .child(
-            text(message)
-                .font(TextStyle::new(11.5, 500.0))
-                .color(fg)
-                .wrap(),
-        )
-        .border(1.0, pal.border)
-}
-
 // ---------------------------------------------------------------------- accounts
 
-fn accounts_modal(s: &State, pal: &Palette, lang: Lang) -> El {
-    let mut d = dialog("modal-accounts", 560.0, pal).child(modal_header(
-        t(lang, "account.title").to_string(),
+fn accounts_modal(s: &State, p: Paint, lang: Lang) -> El {
+    let mut d = sheet(p, "modal-accounts", 500.0).child(header(
+        p,
+        lang,
+        t(lang, "account.title"),
         Some(t(lang, "account.subtitle").to_string()),
         true,
-        pal,
-        lang,
     ));
 
     if s.accounts.is_empty() {
         d = d.child(
             text(t(lang, "error.no_accounts").to_string())
-                .font(TextStyle::new(12.0, 450.0))
-                .color(pal.text_2),
+                .font(ROW_TITLE)
+                .color(p.muted())
+                .py(4.0),
         );
     } else {
-        let mut list = col()
-            .key("accounts-list")
-            .w_full()
-            .max_h(360.0)
-            .gap(8.0)
-            .scroll(ScrollSpec::default());
+        let mut surface = group(p, "accounts-group");
+        for (i, acc) in s.accounts.iter().enumerate() {
+            if i > 0 {
+                surface = surface.child(widgets::hairline(p, &format!("account-sep-{i}")).w_full());
+            }
 
-        for acc in &s.accounts {
             let username = acc.meta.username.clone();
             let current = s
                 .active
                 .as_deref()
                 .is_some_and(|a| a.eq_ignore_ascii_case(&username));
 
-            let mut details = col().grow(1.0).shrink().gap(2.0).child(
+            let mut details = col().grow(1.0).shrink().gap(2.0).min_w(0.0).child(
                 text(username.clone())
-                    .font(TextStyle::new(13.0, 600.0))
-                    .color(pal.text)
+                    .font(p.row_title(current))
+                    .color(p.text())
                     .truncate(),
             );
             if acc.needs_login || acc.session_id.is_none() {
                 details = details.child(
                     text(t(lang, "login.account_needs_relogin").to_string())
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(pal.warning_text)
+                        .font(SUBTLE)
+                        .color(p.warning())
                         .truncate(),
                 );
             } else {
                 details = details.child(
                     text(format!("#{}", acc.meta.user_id))
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(pal.text_3)
+                        .font(p.tabular(SUBTLE))
+                        .color(p.muted())
                         .truncate(),
                 );
             }
             if let Some(err) = &acc.credential_error {
-                details = details.child(
-                    text(err.clone())
-                        .font(TextStyle::new(10.5, 450.0))
-                        .color(pal.danger_text)
-                        .truncate(),
-                );
+                details =
+                    details.child(text(err.clone()).font(SUBTLE).color(p.danger()).truncate());
             }
 
             let mut trailing = row().gap(6.0).center_y().shrink();
             if current {
-                trailing = trailing.child(badge(
-                    t(lang, "account.current").to_string(),
-                    BadgeKind::Accent,
-                    pal,
+                trailing = trailing.child(widgets::tone_tag(
+                    p,
+                    "account-current",
+                    t(lang, "account.current"),
+                    Tone::Accent,
                 ));
             } else {
                 let label = t(
@@ -194,60 +233,70 @@ fn accounts_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                 )
                 .to_string();
                 let uname = username.clone();
-                trailing = trailing.child(
-                    button(label, ButtonKind::Secondary, pal)
-                        .key(format!("account-action-{username}"))
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.gate_pick(&uname, tx)),
-                );
+                let action_key = format!("account-action-{username}");
+                trailing = trailing.child(widgets::button(
+                    p,
+                    &action_key,
+                    label,
+                    ButtonKind::Secondary,
+                    None,
+                    move |s: &mut State, tx: &mut Tx| s.gate_pick(&uname, tx),
+                ));
             }
             let remove_uname = username.clone();
-            trailing = trailing.child(
-                button(t(lang, "account.remove"), ButtonKind::Ghost, pal)
-                    .key(format!("account-remove-{username}"))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.account_ask_remove(&remove_uname);
-                        tx.instant();
-                    }),
-            );
+            let remove_key = format!("account-remove-{username}");
+            trailing = trailing.child(widgets::quiet_button(
+                p,
+                &remove_key,
+                t(lang, "account.remove"),
+                move |s: &mut State, tx: &mut Tx| {
+                    s.account_ask_remove(&remove_uname);
+                    tx.instant();
+                },
+            ));
 
             let account_row = row()
                 .key(format!("account-row-{username}"))
                 .w_full()
+                .min_h(56.0)
+                .px(12.0)
+                .py(8.0)
                 .gap(10.0)
                 .center_y()
-                .padding(10.0)
-                .radius(10.0)
-                .fill(pal.bg_soft)
-                .border(1.0, pal.border)
                 .child(
-                    el().size(30.0, 30.0)
-                        .radius(15.0)
-                        .fill(pal.accent_soft)
+                    el().size(28.0, 28.0)
+                        .radius(14.0)
+                        .fill(p.k.c.layer_03)
+                        .border(p.hair, p.k.c.border_muted)
                         .center()
                         .shrink()
                         .child(
                             text(initial_of(&username))
-                                .font(TextStyle::new(12.0, 700.0))
-                                .color(pal.accent_text),
+                                .font(TextStyle::new(12.0, 600.0))
+                                .color(p.text()),
                         ),
                 )
                 .child(details)
                 .child(trailing);
 
-            let mut block = col().w_full().gap(6.0).child(account_row);
+            let mut block = col().w_full().child(account_row);
 
             if s.remove_pending.as_deref() == Some(username.as_str()) {
+                let cancel_key = format!("account-remove-cancel-{username}");
+                let confirm_key = format!("account-remove-confirm-{username}");
                 let confirm = col()
                     .key(format!("account-confirm-{username}"))
                     .w_full()
-                    .padding(10.0)
+                    .px(12.0)
+                    .py(10.0)
                     .gap(8.0)
-                    .radius(10.0)
-                    .fill(pal.danger_soft)
+                    .radius(p.k.radius.md)
+                    .fill(p.k.c.danger.bg)
+                    .border(p.hair, p.k.c.danger.border)
                     .child(
                         text(t(lang, "account.remove_confirm").to_string())
-                            .font(TextStyle::new(11.5, 500.0))
-                            .color(pal.danger_text)
+                            .font(DESCRIPTION)
+                            .color(p.k.c.danger.fg)
                             .wrap(),
                     )
                     .child(
@@ -255,66 +304,71 @@ fn accounts_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                             .w_full()
                             .justify_end()
                             .gap(6.0)
-                            .child(
-                                button(t(lang, "action.cancel"), ButtonKind::Ghost, pal)
-                                    .key(format!("account-remove-cancel-{username}"))
-                                    .on_press(|s: &mut State, tx: &mut Tx| {
-                                        s.account_cancel_remove();
-                                        tx.instant();
-                                    }),
-                            )
-                            .child(
-                                button(t(lang, "account.remove"), ButtonKind::Danger, pal)
-                                    .key(format!("account-remove-confirm-{username}"))
-                                    .on_press(|s: &mut State, tx: &mut Tx| {
-                                        s.account_confirm_remove(tx)
-                                    }),
-                            ),
+                            .child(widgets::quiet_button(
+                                p,
+                                &cancel_key,
+                                t(lang, "action.cancel"),
+                                |s: &mut State, tx: &mut Tx| {
+                                    s.account_cancel_remove();
+                                    tx.instant();
+                                },
+                            ))
+                            .child(widgets::button(
+                                p,
+                                &confirm_key,
+                                t(lang, "account.remove"),
+                                ButtonKind::Danger,
+                                None,
+                                |s: &mut State, tx: &mut Tx| s.account_confirm_remove(tx),
+                            )),
                     );
-                block = block.child(confirm);
+                block = block.child(col().w_full().px(8.0).py(8.0).child(confirm));
             }
 
-            list = list.child(block);
+            surface = surface.child(block);
         }
+        let list = col()
+            .key("accounts-list")
+            .w_full()
+            .max_h(360.0)
+            .scroll(ScrollSpec::default())
+            .child(surface);
         d = d.child(list);
     }
 
-    d.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                button_with_icon(t(lang, "account.add"), ButtonKind::Primary, Icon::Plus, pal)
-                    .key("account-add")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.add_account(tx)),
-            )
-            .child(el().grow(1.0)),
-    )
+    d.child(row().w_full().justify_end().gap(8.0).child(widgets::button(
+        p,
+        "account-add",
+        t(lang, "account.add"),
+        ButtonKind::Primary,
+        Some(ic::PLUS),
+        |s: &mut State, tx: &mut Tx| s.add_account(tx),
+    )))
 }
 
 // ---------------------------------------------------------------------- history
 
-fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
-    let mut d = dialog("modal-history", 640.0, pal).child(modal_header(
-        t(lang, "history.title").to_string(),
+fn history_modal(s: &State, p: Paint, lang: Lang) -> El {
+    let mut d = sheet(p, "modal-history", 600.0).child(header(
+        p,
+        lang,
+        t(lang, "history.title"),
         Some(t(lang, "history.subtitle").to_string()),
         true,
-        pal,
-        lang,
     ));
 
     if s.history.entries.is_empty() {
         d = d.child(
             text(t(lang, "history.empty").to_string())
-                .font(TextStyle::new(12.0, 450.0))
-                .color(pal.text_2),
+                .font(ROW_TITLE)
+                .color(p.muted())
+                .py(4.0),
         );
     } else {
         let mut list = col()
             .key("history-list")
             .w_full()
-            .max_h(380.0)
+            .max_h(400.0)
             .gap(8.0)
             .scroll(ScrollSpec::default());
         for (idx, e) in s.history.entries.iter().enumerate() {
@@ -324,31 +378,34 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                 other => other.to_string(),
             };
             let count_s = e.count.to_string();
+            let reveal_key = format!("history-reveal-{idx}");
+            let reimport_key = format!("history-reimport-{idx}");
 
             let entry = col()
                 .key(format!("history-{idx}"))
                 .w_full()
-                .padding(10.0)
+                .px(12.0)
+                .py(10.0)
                 .gap(6.0)
-                .radius(10.0)
-                .fill(pal.bg_soft)
-                .border(1.0, pal.border)
+                .radius(p.k.radius.lg)
+                .fill(p.k.c.layer_01)
+                .border(p.hair, p.k.c.border_muted)
                 .child(
                     row()
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(text(kind_label).font(type_::SECTION).color(pal.accent_text))
+                        .child(text(kind_label).font(SECTION).color(p.text()))
                         .child(
                             text(format_iso_short(&e.time))
-                                .font(TextStyle::new(11.0, 500.0))
-                                .color(pal.text_3),
+                                .font(p.tabular(META))
+                                .color(p.muted()),
                         )
                         .child(el().grow(1.0))
                         .child(
                             text(tf(lang, "history.count", &[("n", count_s.as_str())]))
-                                .font(TextStyle::new(11.0, 500.0))
-                                .color(pal.text_3),
+                                .font(p.tabular(META))
+                                .color(p.faint()),
                         ),
                 )
                 .child(
@@ -359,14 +416,14 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                         .center_y()
                         .child(
                             text(e.account.clone())
-                                .font(TextStyle::new(11.0, 550.0))
-                                .color(pal.text_2)
+                                .font(SUBTLE)
+                                .color(p.muted())
                                 .shrink(),
                         )
                         .child(
                             text(e.path.clone())
-                                .font(TextStyle::new(11.0, 450.0))
-                                .color(pal.text_3)
+                                .font(DESCRIPTION)
+                                .color(p.muted())
                                 .grow(1.0)
                                 .shrink()
                                 .min_w(0.0)
@@ -378,28 +435,22 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
                         .w_full()
                         .gap(6.0)
                         .justify_end()
-                        .child(
-                            button_with_icon(
-                                t(lang, "history.open"),
-                                ButtonKind::Ghost,
-                                Icon::Folder,
-                                pal,
-                            )
-                            .key(format!("history-reveal-{idx}"))
-                            .on_press(move |s: &mut State, tx: &mut Tx| s.history_reveal(idx, tx)),
-                        )
-                        .child(
-                            button_with_icon(
-                                t(lang, "history.reimport"),
-                                ButtonKind::Secondary,
-                                Icon::Upload,
-                                pal,
-                            )
-                            .key(format!("history-reimport-{idx}"))
-                            .on_press(
-                                move |s: &mut State, tx: &mut Tx| s.history_reimport(idx, tx),
-                            ),
-                        ),
+                        .child(widgets::button(
+                            p,
+                            &reveal_key,
+                            t(lang, "history.open"),
+                            ButtonKind::Ghost,
+                            Some(ic::FOLDER),
+                            move |s: &mut State, tx: &mut Tx| s.history_reveal(idx, tx),
+                        ))
+                        .child(widgets::button(
+                            p,
+                            &reimport_key,
+                            t(lang, "history.reimport"),
+                            ButtonKind::Secondary,
+                            Some(ic::UPLOAD),
+                            move |s: &mut State, tx: &mut Tx| s.history_reimport(idx, tx),
+                        )),
                 );
 
             list = list.child(entry);
@@ -411,22 +462,18 @@ fn history_modal(s: &State, pal: &Palette, lang: Lang) -> El {
 
 // ---------------------------------------------------------------------- settings
 
-fn settings_modal(s: &State, pal: &Palette, lang: Lang) -> El {
+fn settings_modal(s: &State, p: Paint, lang: Lang) -> El {
     let ja_label = t(lang, "settings.language_ja").to_string();
     let en_label = t(lang, "settings.language_en").to_string();
     let lang_row = row()
         .w_full()
         .gap(6.0)
         .child(
-            segmented_option(ja_label.clone(), s.lang == Lang::Ja, pal)
-                .key("lang-ja")
-                .label(ja_label)
+            choice(p, "lang-ja", &ja_label, s.lang == Lang::Ja)
                 .on_press(|s: &mut State, tx: &mut Tx| s.set_lang(Lang::Ja, tx)),
         )
         .child(
-            segmented_option(en_label.clone(), s.lang == Lang::En, pal)
-                .key("lang-en")
-                .label(en_label)
+            choice(p, "lang-en", &en_label, s.lang == Lang::En)
                 .on_press(|s: &mut State, tx: &mut Tx| s.set_lang(Lang::En, tx)),
         );
 
@@ -437,55 +484,70 @@ fn settings_modal(s: &State, pal: &Palette, lang: Lang) -> El {
         .w_full()
         .gap(6.0)
         .child(
-            segmented_option(system_label.clone(), s.theme_pref == ThemePref::System, pal)
-                .key("theme-system")
-                .label(system_label)
-                .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::System, tx)),
+            choice(
+                p,
+                "theme-system",
+                &system_label,
+                s.theme_pref == ThemePref::System,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::System, tx)),
         )
         .child(
-            segmented_option(light_label.clone(), s.theme_pref == ThemePref::Light, pal)
-                .key("theme-light")
-                .label(light_label)
-                .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::Light, tx)),
+            choice(
+                p,
+                "theme-light",
+                &light_label,
+                s.theme_pref == ThemePref::Light,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::Light, tx)),
         )
         .child(
-            segmented_option(dark_label.clone(), s.theme_pref == ThemePref::Dark, pal)
-                .key("theme-dark")
-                .label(dark_label)
-                .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::Dark, tx)),
+            choice(
+                p,
+                "theme-dark",
+                &dark_label,
+                s.theme_pref == ThemePref::Dark,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| s.set_theme(ThemePref::Dark, tx)),
         );
 
-    dialog("modal-settings", 460.0, pal)
-        .child(modal_header(
-            t(lang, "settings.title").to_string(),
-            None,
-            true,
-            pal,
-            lang,
-        ))
+    sheet(p, "modal-settings", 460.0)
+        .child(header(p, lang, t(lang, "settings.title"), None, true))
         .child(
-            text(t(lang, "settings.language").to_string())
-                .font(type_::SECTION)
-                .color(pal.text_2),
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(t(lang, "settings.language").to_string())
+                        .font(LABEL)
+                        .color(p.muted()),
+                )
+                .child(lang_row),
         )
-        .child(lang_row)
+        .child(widgets::hairline(p, "settings-sep-1").w_full())
         .child(
-            text(t(lang, "settings.theme").to_string())
-                .font(type_::SECTION)
-                .color(pal.text_2),
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(t(lang, "settings.theme").to_string())
+                        .font(LABEL)
+                        .color(p.muted()),
+                )
+                .child(theme_row),
         )
-        .child(theme_row)
-        .child(el().w_full().h(1.0).fill(pal.border))
+        .child(widgets::hairline(p, "settings-sep-2").w_full())
         .child(
             text(t(lang, "settings.about").to_string())
-                .font(TextStyle::new(11.5, 450.0))
-                .color(pal.text_3),
+                .font(DESCRIPTION)
+                .color(p.faint())
+                .wrap(),
         )
 }
 
 // ---------------------------------------------------------------------- confirm
 
-fn confirm_modal(confirm: &ConfirmState, pal: &Palette, lang: Lang) -> El {
+fn confirm_modal(confirm: &ConfirmState, p: Paint, lang: Lang) -> El {
     let n = confirm.ids.len().to_string();
     let (title, body, confirm_label, kind) = match confirm.action {
         BulkAction::DeleteForever => (
@@ -498,7 +560,7 @@ fn confirm_modal(confirm: &ConfirmState, pal: &Palette, lang: Lang) -> El {
             t(lang, "confirm.trash_title").to_string(),
             tf(lang, "confirm.trash_body", &[("n", n.as_str())]),
             t(lang, "confirm.trash_action").to_string(),
-            ButtonKind::Danger,
+            ButtonKind::Primary,
         ),
         BulkAction::Unshare => (
             t(lang, "bulk.unshare").to_string(),
@@ -520,29 +582,28 @@ fn confirm_modal(confirm: &ConfirmState, pal: &Palette, lang: Lang) -> El {
         ),
     };
 
-    dialog("modal-confirm", 440.0, pal)
-        .child(modal_header(title, None, false, pal, lang))
-        .child(
-            text(body)
-                .font(TextStyle::new(12.5, 450.0))
-                .color(pal.text_2)
-                .wrap(),
-        )
+    sheet(p, "modal-confirm", 420.0)
+        .child(header(p, lang, &title, None, false))
+        .child(text(body).font(CONFIRM_BODY).color(p.muted()).wrap())
         .child(
             row()
                 .w_full()
                 .justify_end()
                 .gap(8.0)
-                .child(
-                    button(t(lang, "action.cancel"), ButtonKind::Ghost, pal)
-                        .key("confirm-cancel")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.close_modal(tx)),
-                )
-                .child(
-                    button(confirm_label, kind, pal)
-                        .key("confirm-accept")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.confirm_accept(tx)),
-                ),
+                .child(widgets::quiet_button(
+                    p,
+                    "confirm-cancel",
+                    t(lang, "action.cancel"),
+                    |s: &mut State, tx: &mut Tx| s.close_modal(tx),
+                ))
+                .child(widgets::button(
+                    p,
+                    "confirm-accept",
+                    confirm_label,
+                    kind,
+                    None,
+                    |s: &mut State, tx: &mut Tx| s.confirm_accept(tx),
+                )),
         )
 }
 
@@ -555,11 +616,11 @@ fn edit_title_access(s: &mut State) -> Option<&mut TextEdit> {
     }
 }
 
-fn edit_modal(edit: &EditState, pal: &Palette, lang: Lang) -> El {
-    let mut title_input = style_input(text_input(&edit.title, type_::BODY), pal)
+fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
+    let mut title_input = widgets::field(text_input(&edit.title, BODY), p)
         .key("edit-title-input")
         .label(t(lang, "edit.project_title").to_string())
-        .placeholder(t(lang, "edit.project_title"), pal.text_3)
+        .placeholder(t(lang, "edit.project_title"), p.faint())
         .single_line()
         .read_only(edit.busy)
         .w_full();
@@ -570,62 +631,50 @@ fn edit_modal(edit: &EditState, pal: &Palette, lang: Lang) -> El {
             .on_submit(|s: &mut State, tx: &mut Tx| s.edit_save(tx));
     }
 
-    let mut d = dialog("modal-edit", 480.0, pal)
-        .child(modal_header(
-            t(lang, "edit.title").to_string(),
-            None,
-            !edit.busy,
-            pal,
-            lang,
-        ))
+    let mut d = sheet(p, "modal-edit", 460.0)
+        .child(header(p, lang, t(lang, "edit.title"), None, !edit.busy))
         .child(
             col()
                 .w_full()
                 .gap(6.0)
                 .child(
                     text(t(lang, "edit.project_title").to_string())
-                        .font(type_::SECTION)
-                        .color(pal.text_2),
+                        .font(LABEL)
+                        .color(p.muted()),
                 )
                 .child(title_input),
         );
 
     if let Some(err) = &edit.error {
-        d = d.child(
-            text(err.clone())
-                .key("edit-error")
-                .role("alert")
-                .font(TextStyle::new(11.5, 500.0))
-                .color(pal.danger_text)
-                .wrap(),
-        );
+        d = d.child(callout(p, "edit-error", err.clone()).role("alert"));
     }
 
-    let mut cancel = button(t(lang, "action.cancel"), ButtonKind::Ghost, pal).key("edit-cancel");
-    if edit.busy {
-        cancel = cancel.opacity(0.5).disabled(true);
-    } else {
-        cancel = cancel.on_press(|s: &mut State, tx: &mut Tx| s.request_close_modal(tx));
-    }
-
-    let mut save = button(
-        t(
-            lang,
-            if edit.busy {
-                "edit.saving"
-            } else {
-                "edit.save"
-            },
-        ),
+    let cancel = widgets::button_enabled(
+        p,
+        "edit-cancel",
+        t(lang, "action.cancel"),
+        ButtonKind::Ghost,
+        None,
+        !edit.busy,
+        |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
+    );
+    let save_label = t(
+        lang,
+        if edit.busy {
+            "edit.saving"
+        } else {
+            "edit.save"
+        },
+    );
+    let save = widgets::button_enabled(
+        p,
+        "edit-save",
+        save_label,
         ButtonKind::Primary,
-        pal,
-    )
-    .key("edit-save");
-    if edit.busy {
-        save = save.opacity(0.6).disabled(true);
-    } else {
-        save = save.on_press(|s: &mut State, tx: &mut Tx| s.edit_save(tx));
-    }
+        None,
+        !edit.busy,
+        |s: &mut State, tx: &mut Tx| s.edit_save(tx),
+    );
 
     d.child(
         row()
@@ -649,22 +698,22 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
-fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
+fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
     let closable = up.phase != UploadPhase::Uploading;
     let title = if up.phase == UploadPhase::Uploading {
         t(lang, "upload.uploading_title")
     } else {
         t(lang, "upload.title")
     };
-    let header = modal_header(title.to_string(), None, closable, pal, lang);
-    let mut d = dialog("modal-upload", 620.0, pal)
-        .child(header)
+    let mut d = sheet(p, "modal-upload", 620.0)
+        .child(header(p, lang, title, None, closable))
         .accepts_extensions(&["sb3", "zip"])
         .on_drop_files(|s: &mut State, files, tx: &mut Tx| s.files_dropped(files, tx))
         .on_drop_rejected(|s: &mut State, _files, tx: &mut Tx| {
             let delay = Duration::from_secs(UPLOAD_DROP_TOAST_SECS);
+            let message = t(s.lang, "drop.unsupported").to_string();
             s.toast = Some(Toast {
-                text: t(s.lang, "drop.unsupported").to_string(),
+                text: message,
                 kind: ToastKind::Info,
             });
             s.toast_deadline = Some(Instant::now() + delay);
@@ -677,59 +726,68 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
             let mut zone = col()
                 .key("upload-dropzone")
                 .w_full()
-                .padding(26.0)
-                .radius(12.0)
-                .fill(pal.surface_2)
-                .border(1.5, pal.border_strong)
-                .gap(8.0)
+                .padding(28.0)
+                .gap(10.0)
                 .center()
-                .child(icon(Icon::Upload, pal.accent, 26.0))
+                .radius(p.k.radius.lg)
+                .fill(p.k.c.layer_01)
+                .border(p.hair, p.k.c.border_muted)
+                .child(
+                    el().size(44.0, 44.0)
+                        .radius(12.0)
+                        .fill(p.k.c.layer_03)
+                        .radial_gradient(
+                            [0.35, 0.25],
+                            [44.0, 44.0],
+                            [(0.0, p.k.c.layer_04), (1.0, p.k.c.layer_03)],
+                        )
+                        .center()
+                        .child(rune::icon(ic::UPLOAD, 20.0).color(p.text())),
+                )
                 .child(
                     text(t(lang, "upload.drop_title").to_string())
-                        .font(TextStyle::new(13.0, 600.0))
-                        .color(pal.text),
+                        .font(STRONG)
+                        .color(p.text()),
                 )
                 .child(
                     text(t(lang, "upload.drop_sub").to_string())
-                        .font(TextStyle::new(11.5, 450.0))
-                        .color(pal.text_2),
+                        .font(DESCRIPTION)
+                        .color(p.muted()),
                 );
             if up.preparing {
                 zone = zone.child(
                     row()
                         .gap(8.0)
                         .center_y()
-                        .child(icon(Icon::Refresh, pal.text_2, 15.0))
+                        .child(rune::icon(ic::REFRESH, 14.0).color(p.muted()))
                         .child(
                             text(t(lang, "upload.preparing").to_string())
-                                .font(TextStyle::new(12.0, 500.0))
-                                .color(pal.text_2),
+                                .font(SUBTLE)
+                                .color(p.muted()),
                         ),
                 );
             } else {
-                zone = zone.child(
-                    button(t(lang, "upload.choose_files"), ButtonKind::Secondary, pal)
-                        .key("upload-choose")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.upload_pick_files(tx)),
-                );
+                zone = zone.child(widgets::button(
+                    p,
+                    "upload-choose",
+                    t(lang, "upload.choose_files"),
+                    ButtonKind::Secondary,
+                    Some(ic::UPLOAD),
+                    |s: &mut State, tx: &mut Tx| s.upload_pick_files(tx),
+                ));
             }
             d = d.child(zone);
             if let Some(err) = &up.error {
-                d = d.child(callout(
-                    "upload-error",
-                    err.clone(),
-                    pal.danger_text,
-                    pal.danger_soft,
-                    pal,
-                ));
+                d = d.child(callout(p, "upload-error", err.clone()));
             }
-            d = d.child(
-                row().w_full().justify_end().gap(8.0).child(
-                    button(t(lang, "action.cancel"), ButtonKind::Ghost, pal)
-                        .key("upload-cancel")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.request_close_modal(tx)),
-                ),
-            );
+            d = d.child(row().w_full().justify_end().gap(8.0).child(widgets::button(
+                p,
+                "upload-cancel",
+                t(lang, "action.cancel"),
+                ButtonKind::Ghost,
+                None,
+                |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
+            )));
         }
 
         UploadPhase::Ready => {
@@ -743,17 +801,11 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     "upload.selected_count",
                     &[("n", sel_s.as_str()), ("total", total_s.as_str())],
                 ))
-                .font(TextStyle::new(11.5, 500.0))
-                .color(pal.text_2),
+                .font(p.tabular(DESCRIPTION))
+                .color(p.muted()),
             );
             if let Some(err) = &up.error {
-                d = d.child(callout(
-                    "upload-error",
-                    err.clone(),
-                    pal.danger_text,
-                    pal.danger_soft,
-                    pal,
-                ));
+                d = d.child(callout(p, "upload-error", err.clone()));
             }
 
             let mut list = col()
@@ -768,52 +820,24 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                 let selected = c.selected && !invalid;
 
                 let check: El = if invalid {
-                    el().size(18.0, 18.0)
-                        .radius(5.0)
-                        .border(1.5, pal.border)
+                    el().size(16.0, 16.0)
+                        .radius(p.k.radius.sm)
+                        .border(p.hair.max(0.5), p.k.c.border_muted)
                         .opacity(0.4)
                         .shrink()
                 } else {
-                    let mut chk = el()
-                        .key(format!("upload-check-{idx}"))
-                        .role("checkbox")
-                        .label(c.title.clone())
-                        .focusable(true)
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .size(18.0, 18.0)
-                        .radius(5.0)
-                        .center()
-                        .shrink()
-                        .checked(selected)
-                        .fill(if selected {
-                            pal.accent
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .border(
-                            1.5,
-                            if selected {
-                                pal.accent
-                            } else {
-                                pal.border_strong
-                            },
-                        )
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.upload_toggle_candidate(idx, tx)
-                        });
-                    if selected {
-                        chk = chk.child(icon(Icon::Check, Color::WHITE, 12.0));
-                    }
-                    chk
+                    let check_key = format!("upload-check-{idx}");
+                    widgets::checkbox(
+                        p,
+                        &check_key,
+                        selected,
+                        false,
+                        &c.title,
+                        move |s: &mut State, tx: &mut Tx| s.upload_toggle_candidate(idx, tx),
+                    )
                 };
 
-                let meta_badge_kind = if c.from_meta {
-                    BadgeKind::Info
-                } else {
-                    BadgeKind::Neutral
-                };
-                let meta_badge_label = t(
+                let meta_label = t(
                     lang,
                     if c.from_meta {
                         "upload.from_meta"
@@ -822,34 +846,41 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     },
                 )
                 .to_string();
+                let meta_tone = if c.from_meta {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                };
+                let meta_key = format!("upload-meta-{idx}");
                 let meta_row = row()
                     .w_full()
                     .gap(6.0)
                     .center_y()
-                    .child(badge(meta_badge_label, meta_badge_kind, pal))
+                    .child(widgets::tone_tag(p, &meta_key, meta_label, meta_tone))
                     .child(
                         text(c.source_name.clone())
-                            .font(TextStyle::new(10.5, 450.0))
-                            .color(pal.text_3)
+                            .font(META)
+                            .color(p.faint())
                             .grow(1.0)
                             .shrink()
                             .truncate(),
                     )
                     .child(
                         text(format_size(c.size))
-                            .font(TextStyle::new(10.5, 500.0))
-                            .color(pal.text_3)
+                            .font(p.tabular(META))
+                            .color(p.faint())
                             .shrink(),
                     );
 
                 let mut content = col()
                     .grow(1.0)
                     .shrink()
-                    .gap(4.0)
+                    .min_w(0.0)
+                    .gap(3.0)
                     .child(
                         text(c.title.clone())
-                            .font(TextStyle::new(12.5, 600.0))
-                            .color(if invalid { pal.text_2 } else { pal.text })
+                            .font(STRONG)
+                            .color(if invalid { p.muted() } else { p.text() })
                             .truncate(),
                     )
                     .child(meta_row);
@@ -860,11 +891,11 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                             .w_full()
                             .gap(6.0)
                             .items_start()
-                            .child(icon(Icon::Warning, pal.danger_text, 14.0))
+                            .child(rune::icon(ic::WARNING, 14.0).color(p.danger()))
                             .child(
                                 text(tf(lang, "upload.invalid", &[("err", err.as_str())]))
-                                    .font(TextStyle::new(11.5, 450.0))
-                                    .color(pal.danger_text)
+                                    .font(DESCRIPTION)
+                                    .color(p.danger())
                                     .grow(1.0)
                                     .shrink()
                                     .wrap(),
@@ -872,25 +903,23 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     );
                 } else {
                     let new_label = t(lang, "upload.mode_new").to_string();
+                    let new_key = format!("upload-new-{idx}");
                     let mut targets = row().w_full().gap(6.0).flex_wrap().center_y().child(
-                        segmented_option(new_label.clone(), c.target == UploadTarget::New, pal)
-                            .key(format!("upload-new-{idx}"))
-                            .label(new_label)
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                s.upload_set_target_new(idx, tx)
-                            }),
+                        choice(p, &new_key, &new_label, c.target == UploadTarget::New).on_press(
+                            move |s: &mut State, tx: &mut Tx| s.upload_set_target_new(idx, tx),
+                        ),
                     );
                     if let Some(id) = c.project_id.filter(|&id| s.project_exists(id)) {
                         let id_s = id.to_string();
                         let update_label = tf(lang, "upload.mode_update", &[("id", id_s.as_str())]);
+                        let update_key = format!("upload-update-{idx}");
                         targets = targets.child(
-                            segmented_option(
-                                update_label.clone(),
+                            choice(
+                                p,
+                                &update_key,
+                                &update_label,
                                 c.target == UploadTarget::Update(id),
-                                pal,
                             )
-                            .key(format!("upload-update-{idx}"))
-                            .label(update_label)
                             .on_press(
                                 move |s: &mut State, tx: &mut Tx| {
                                     s.upload_set_target_update(idx, tx)
@@ -909,8 +938,8 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                                     "upload.warning_not_found",
                                     &[("id", id_s.as_str())],
                                 ))
-                                .font(TextStyle::new(11.0, 450.0))
-                                .color(pal.warning_text)
+                                .font(SUBTLE)
+                                .color(p.warning())
                                 .wrap(),
                             );
                         }
@@ -923,8 +952,8 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                                 "upload.conflict_title",
                                 &[("title", title_s.as_str())],
                             ))
-                            .font(TextStyle::new(11.0, 450.0))
-                            .color(pal.warning_text)
+                            .font(SUBTLE)
+                            .color(p.warning())
                             .wrap(),
                         );
                     }
@@ -935,12 +964,17 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     .w_full()
                     .gap(10.0)
                     .items_start()
-                    .padding(10.0)
-                    .radius(10.0)
-                    .fill(pal.bg_soft)
+                    .px(12.0)
+                    .py(10.0)
+                    .radius(p.k.radius.lg)
+                    .fill(p.k.c.layer_01)
                     .border(
-                        if selected { 1.5 } else { 1.0 },
-                        if selected { pal.accent } else { pal.border },
+                        p.hair,
+                        if selected {
+                            p.k.c.border_strong
+                        } else {
+                            p.k.c.border_muted
+                        },
                     )
                     .child(check)
                     .child(content);
@@ -948,17 +982,23 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
             }
             d = d.child(list);
 
-            let back = button(t(lang, "upload.back_to_pick"), ButtonKind::Ghost, pal)
-                .key("upload-back")
-                .on_press(|s: &mut State, tx: &mut Tx| s.upload_back_to_pick(tx));
+            let back = widgets::quiet_button(
+                p,
+                "upload-back",
+                t(lang, "upload.back_to_pick"),
+                |s: &mut State, tx: &mut Tx| s.upload_back_to_pick(tx),
+            );
 
             let start_label = tf(lang, "upload.start", &[("n", sel_s.as_str())]);
-            let mut start = button(start_label, ButtonKind::Primary, pal).key("upload-start");
-            if selected_count > 0 {
-                start = start.on_press(|s: &mut State, tx: &mut Tx| s.upload_start(tx));
-            } else {
-                start = start.opacity(0.5).disabled(true);
-            }
+            let start = widgets::button_enabled(
+                p,
+                "upload-start",
+                start_label,
+                ButtonKind::Primary,
+                None,
+                selected_count > 0,
+                |s: &mut State, tx: &mut Tx| s.upload_start(tx),
+            );
 
             d = d.child(
                 row()
@@ -984,8 +1024,8 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                             ("title", title.as_str()),
                         ],
                     ))
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(pal.text_2)
+                    .font(ROW_TITLE)
+                    .color(p.muted())
                     .wrap(),
                 );
                 let ratio = if *total > 0 {
@@ -993,12 +1033,25 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                 } else {
                     0.0
                 };
-                d = d.child(progress_bar(ratio, pal).w_full());
+                let r = if ratio.is_finite() {
+                    ratio.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let mut bar = row().w_full().h(4.0).radius(2.0).fill(p.k.c.layer_03);
+                if r > 0.0 {
+                    bar = bar.child(el().h_full().radius(2.0).fill(p.k.c.text_base).grow(r));
+                }
+                if r < 1.0 {
+                    let rest = (1.0 - r).max(0.001);
+                    bar = bar.child(el().h_full().grow(rest));
+                }
+                d = d.child(bar);
             } else {
                 d = d.child(
                     text(t(lang, "upload.preparing").to_string())
-                        .font(TextStyle::new(12.0, 500.0))
-                        .color(pal.text_2),
+                        .font(SUBTLE)
+                        .color(p.muted()),
                 );
             }
         }
@@ -1017,19 +1070,12 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     &[("ok", ok_s.as_str()), ("failed", failed_s.as_str())],
                 )
             };
-            d = d.child(
-                text(summary)
-                    .font(TextStyle::new(13.0, 600.0))
-                    .color(pal.text)
-                    .wrap(),
-            );
+            d = d.child(text(summary).font(DONE_SUMMARY).color(p.text()).wrap());
             if up.auth_failed {
                 d = d.child(callout(
+                    p,
                     "upload-auth-error",
                     t(lang, "error.auth_expired").to_string(),
-                    pal.danger_text,
-                    pal.danger_soft,
-                    pal,
                 ));
             }
 
@@ -1056,55 +1102,48 @@ fn upload_modal(s: &State, up: &UploadState, pal: &Palette, lang: Lang) -> El {
                     } else {
                         r.error.clone().unwrap_or_default()
                     };
-                    let detail_color = if success { pal.text_2 } else { pal.danger_text };
+                    let detail_color = if success { p.muted() } else { p.danger() };
                     let item = row()
                         .key(format!("upload-result-{idx}"))
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .padding(8.0)
-                        .radius(8.0)
-                        .fill(pal.bg_soft)
-                        .border(1.0, pal.border)
-                        .child(icon(
-                            if success { Icon::Check } else { Icon::Warning },
-                            if success {
-                                pal.success
-                            } else {
-                                pal.danger_text
-                            },
-                            15.0,
-                        ))
+                        .px(12.0)
+                        .py(10.0)
+                        .radius(p.k.radius.md)
+                        .fill(p.k.c.layer_01)
+                        .border(p.hair, p.k.c.border_muted)
+                        .child(
+                            rune::icon(if success { ic::CHECK } else { ic::WARNING }, 16.0)
+                                .color(if success { p.success() } else { p.danger() }),
+                        )
                         .child(
                             col()
                                 .grow(1.0)
                                 .shrink()
+                                .min_w(0.0)
                                 .gap(2.0)
                                 .child(
                                     text(r.title.clone())
-                                        .font(TextStyle::new(12.0, 600.0))
-                                        .color(pal.text)
+                                        .font(ROW_TITLE)
+                                        .color(p.text())
                                         .truncate(),
                                 )
-                                .child(
-                                    text(detail)
-                                        .font(TextStyle::new(11.0, 450.0))
-                                        .color(detail_color)
-                                        .wrap(),
-                                ),
+                                .child(text(detail).font(DESCRIPTION).color(detail_color).wrap()),
                         );
                     list = list.child(item);
                 }
                 d = d.child(list);
             }
 
-            d = d.child(
-                row().w_full().justify_end().gap(8.0).child(
-                    button(t(lang, "action.close"), ButtonKind::Primary, pal)
-                        .key("upload-close")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.request_close_modal(tx)),
-                ),
-            );
+            d = d.child(row().w_full().justify_end().gap(8.0).child(widgets::button(
+                p,
+                "upload-close",
+                t(lang, "action.close"),
+                ButtonKind::Primary,
+                None,
+                |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
+            )));
         }
     }
 

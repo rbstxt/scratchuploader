@@ -1,161 +1,138 @@
-//! ScratchUploder's own visual language: warm neutral surfaces, a Scratch-orange accent for
-//! selection and identity, and high-contrast monochrome primary actions.
+//! ScratchUploder's visual language: the Anomaly Hex / OpenCode design system.
+//!
+//! Colours, type and radii come from `rune_theme_opencode::kit(dark)`; views read them through
+//! [`Paint`] and the shared type constants below.
 
-use rune::Color;
-use rune::color;
+use rune::{Color, TextStyle};
+use rune_kit::Kit;
 
-fn hx(hex: &str) -> Color {
-    color::hex(hex).expect("palette colours are valid hex literals")
-}
+/// Pane, modal and card titles.
+pub const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0).tracking(-0.3);
+/// Detail hero and login titles.
+pub const HEADLINE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.3);
+/// Body copy.
+pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
+/// Row descriptions and secondary copy.
+pub const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+/// Timestamps, counts and compact metadata.
+pub const META: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
+/// List row titles.
+pub const ROW_TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
+/// List row titles when selected.
+pub const ROW_TITLE_SELECTED: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
+/// Section and group labels.
+pub const SECTION: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
+/// Labels and strong inline copy.
+pub const STRONG: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
 
-/// Every colour the views use, resolved for light or dark appearance.
-#[derive(Clone, Copy, Debug)]
-pub struct Palette {
-    /// Window background.
-    pub bg: Color,
-    /// Sidebar / secondary surfaces.
-    pub bg_soft: Color,
-    /// Cards, inputs, modals.
-    pub surface: Color,
-    /// Hovered rows, secondary buttons, wells.
-    pub surface_2: Color,
-    /// Pressed fills.
-    pub surface_3: Color,
-    pub border: Color,
-    pub border_strong: Color,
-    pub text: Color,
-    pub text_2: Color,
-    pub text_3: Color,
-    /// Brand accent used for fills, rings and icons.
-    pub accent: Color,
-    pub accent_hover: Color,
-    /// Accent colour that is readable as small text on soft accents.
-    pub accent_text: Color,
-    pub accent_soft: Color,
-    /// Primary button fill and its ink.
-    pub primary: Color,
-    pub primary_hover: Color,
-    pub primary_press: Color,
-    pub on_primary: Color,
-    pub danger: Color,
-    pub danger_hover: Color,
-    pub danger_text: Color,
-    pub danger_soft: Color,
-    pub success: Color,
-    pub success_text: Color,
-    pub success_soft: Color,
-    pub warning: Color,
-    pub warning_text: Color,
-    pub warning_soft: Color,
-    pub info: Color,
-    pub info_text: Color,
-    pub info_soft: Color,
-    pub overlay: Color,
-    pub shadow: Color,
+/// Left sidebar width.
+pub const SIDEBAR_W: f32 = 208.0;
+/// Sidebar nav row height.
+pub const NAV_H: f32 = 32.0;
+/// Pane header height.
+pub const HEADER_H: f32 = 56.0;
+/// Preferred list column width in list + detail panes.
+pub const LIST_W: f32 = 392.0;
+/// Two-line list item height.
+pub const ITEM_H: f32 = 56.0;
+/// Standard field height.
+pub const FIELD_H: f32 = 30.0;
+/// Inset of the raised content panel from the window edge.
+pub const PANEL_INSET: f32 = 8.0;
+
+/// Everything a shared widget needs to paint itself for one appearance.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    pub k: &'static Kit,
     pub dark: bool,
+    pub hair: f32,
 }
 
-impl Palette {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                bg: hx("#111317"),
-                bg_soft: hx("#16191E"),
-                surface: hx("#1B1F25"),
-                surface_2: hx("#232830"),
-                surface_3: hx("#2C323C"),
-                border: hx("#2A3039"),
-                border_strong: hx("#3B4450"),
-                text: hx("#F2F4F7"),
-                text_2: hx("#A5AEBB"),
-                text_3: hx("#727D8C"),
-                accent: hx("#FF8A3D"),
-                accent_hover: hx("#FF9D5C"),
-                accent_text: hx("#FFB27D"),
-                accent_soft: hx("#33231A"),
-                primary: hx("#F2F4F7"),
-                primary_hover: hx("#FFFFFF"),
-                primary_press: hx("#D8DEE6"),
-                on_primary: hx("#14171B"),
-                danger: hx("#F06A6A"),
-                danger_hover: hx("#F58585"),
-                danger_text: hx("#FF9B9B"),
-                danger_soft: hx("#34201F"),
-                success: hx("#3DBE7E"),
-                success_text: hx("#7ADFA9"),
-                success_soft: hx("#172B21"),
-                warning: hx("#E5A83B"),
-                warning_text: hx("#F3C574"),
-                warning_soft: hx("#302616"),
-                info: hx("#6FA2FF"),
-                info_text: hx("#9DBEFF"),
-                info_soft: hx("#1A2438"),
-                overlay: Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.62,
-                },
-                shadow: Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.55,
-                },
-                dark: true,
-            }
+impl Paint {
+    pub fn new(dark: bool, scale: f32) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
         } else {
-            Self {
-                bg: hx("#F4F5F7"),
-                bg_soft: hx("#FAFAFB"),
-                surface: hx("#FFFFFF"),
-                surface_2: hx("#F0F2F5"),
-                surface_3: hx("#E5E8ED"),
-                border: hx("#E2E5EA"),
-                border_strong: hx("#CBD1D9"),
-                text: hx("#191C20"),
-                text_2: hx("#59616D"),
-                text_3: hx("#8A929E"),
-                accent: hx("#F26A1B"),
-                accent_hover: hx("#DC5A0F"),
-                accent_text: hx("#B4490A"),
-                accent_soft: hx("#FFF1E7"),
-                primary: hx("#1B1F24"),
-                primary_hover: hx("#2C333B"),
-                primary_press: hx("#0F1215"),
-                on_primary: hx("#FFFFFF"),
-                danger: hx("#D93A3A"),
-                danger_hover: hx("#BF2E2E"),
-                danger_text: hx("#B62A2A"),
-                danger_soft: hx("#FDECEC"),
-                success: hx("#1F8A52"),
-                success_text: hx("#176B3F"),
-                success_soft: hx("#E7F6EE"),
-                warning: hx("#B7791F"),
-                warning_text: hx("#8E5C12"),
-                warning_soft: hx("#FFF6E5"),
-                info: hx("#2F6FED"),
-                info_text: hx("#2356BF"),
-                info_soft: hx("#EAF1FE"),
-                overlay: Color {
-                    r: 0.05,
-                    g: 0.07,
-                    b: 0.09,
-                    a: 0.42,
-                },
-                shadow: Color {
-                    r: 0.05,
-                    g: 0.07,
-                    b: 0.09,
-                    a: 0.18,
-                },
-                dark: false,
-            }
+            1.0
+        };
+        Self {
+            k: rune_theme_opencode::kit(dark),
+            dark,
+            hair: 1.0 / scale.max(0.25),
+        }
+    }
+
+    pub fn text(self) -> Color {
+        self.k.c.text_base
+    }
+
+    pub fn muted(self) -> Color {
+        self.k.c.text_muted
+    }
+
+    pub fn faint(self) -> Color {
+        self.k.c.text_faint
+    }
+
+    /// A persistent selection is one step past hover (Hex's selection tone).
+    pub fn selection(self) -> Color {
+        self.k.c.pressed
+    }
+
+    pub fn danger(self) -> Color {
+        self.k.c.danger.fg
+    }
+
+    pub fn success(self) -> Color {
+        self.k.c.success.fg
+    }
+
+    pub fn warning(self) -> Color {
+        self.k.c.warning.fg
+    }
+
+    pub fn accent(self) -> Color {
+        self.k.c.text_accent
+    }
+
+    /// Applies tabular numerals (`'tnum' 1`) so stacked or changing digits stay aligned.
+    pub fn tabular(self, s: TextStyle) -> TextStyle {
+        s.features("'tnum' 1")
+    }
+
+    pub fn row_title(self, selected: bool) -> TextStyle {
+        if selected {
+            ROW_TITLE_SELECTED
+        } else {
+            ROW_TITLE
         }
     }
 }
 
-/// Colour for a project card's placeholder tile, stable per project id.
+/// Semantic tint for status tags and small badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// `(fill, border, ink)` for a tone, from the status triples of the active kit.
+pub fn tone_colors(p: Paint, tone: Tone) -> (Color, Color, Color) {
+    let c = &p.k.c;
+    let state = match tone {
+        Tone::Neutral => return (c.layer_02, c.border_base, c.text_muted),
+        Tone::Accent => &c.info,
+        Tone::Success => &c.success,
+        Tone::Warning => &c.warning,
+        Tone::Danger => &c.danger,
+    };
+    (state.bg, state.border, state.fg)
+}
+
+/// Colour for a project tile's placeholder art, stable per project id.
 pub fn placeholder_hue(id: u64) -> f32 {
     ((id.wrapping_mul(47) + 18) % 360) as f32
 }

@@ -1,61 +1,96 @@
-//! Main explorer: sidebar, toolbar, selection bar, project grid, detail pane and status bar.
+//! Main explorer: sidebar, pane header, selection bar, list column, detail pane and status bar.
 
-use rune::color;
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text,
+    Align, Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text,
     text_input,
 };
 
-use super::widgets::{
-    BadgeKind, ButtonKind, badge, button, button_with_icon, icon_button, style_input,
-};
 use crate::app::State;
 use crate::i18n::{t, tf};
-use crate::icons::{Icon, brand_mark, icon};
+use crate::icons as ic;
 use crate::model::{
-    Badge, BulkAction, Lang, PROJECT_KINDS, Project, ProjectKind, format_iso_short,
+    Badge, BulkAction, Lang, PROJECT_KINDS, Project, ProjectKind, format_iso_short, now_ms,
+    relative_time,
 };
-use crate::theme::{Palette, placeholder_hue};
+use crate::theme::{
+    BODY, DESCRIPTION, DISPLAY, HEADER_H, HEADLINE, ITEM_H, LIST_W, META, NAV_H, PANEL_INSET,
+    Paint, SIDEBAR_W, STRONG, Tone, placeholder_hue, tone_colors,
+};
+use crate::view::widgets::{
+    self, ButtonKind, button, button_enabled, checkbox, hairline, icon_button, icon_button_ghost,
+    panel, quiet_button, section_label, tone_tag,
+};
 
-pub fn explorer_view(s: &State, pal: &Palette, lang: Lang) -> El {
+pub fn explorer_view(s: &State, p: Paint, lang: Lang) -> El {
     let vis = s.visible();
+    let selected = s.selected_projects();
     let auth_issue = s.lists_auth_error || s.active_account().is_some_and(|a| a.needs_login);
+    let now = now_ms();
 
-    let sidebar = sidebar_view(s, pal, lang);
-    let toolbar = toolbar_view(s, pal, lang);
-    let selection = selection_bar(s, &vis, pal, lang);
-    let center = center_view(s, &vis, pal, lang, auth_issue);
-    let detail = detail_pane(s, pal, lang);
-    let status = status_bar(s, &vis, pal, lang, auth_issue);
+    let sidebar = sidebar_view(s, p, lang);
+
+    let mut inner = col()
+        .key("panel-inner")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(p.k.radius.xl)
+        .child(pane_header(s, &vis, p, lang, !selected.is_empty()))
+        .child(hairline(p, "header-rule").w_full());
+
+    if let Some(banner) = banners(s, p, lang, auth_issue) {
+        inner = inner.child(banner);
+    }
+    if !selected.is_empty() {
+        inner = inner.child(selection_bar(s, selected.len(), p, lang));
+    }
+
+    inner = inner
+        .child(
+            row()
+                .key("body-split")
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .w_full()
+                .child(list_column(s, &vis, p, lang, auth_issue, now))
+                .child(
+                    el().key("split-rule")
+                        .w(p.hair)
+                        .h_full()
+                        .fill(p.k.c.border_muted)
+                        .a11y_hidden(),
+                )
+                .child(detail_pane(s, p, lang)),
+        )
+        .child(hairline(p, "status-rule").w_full())
+        .child(status_bar(s, &vis, p, lang, auth_issue));
 
     row()
         .key("explorer")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(pal.bg)
         .child(sidebar)
-        .child(el().w(1.0).h_full().fill(pal.border))
         .child(
             col()
+                .key("content-wrap")
                 .grow(1.0)
                 .shrink()
                 .h_full()
                 .min_h(0.0)
                 .min_w(0.0)
-                .child(toolbar)
-                .child(selection)
+                .pt(PANEL_INSET)
+                .pr(PANEL_INSET)
+                .pb(PANEL_INSET)
+                .pl(6.0)
                 .child(
-                    row()
-                        .grow(1.0)
+                    panel(p, "content-panel", inner)
                         .w_full()
-                        .min_h(0.0)
-                        .child(center)
-                        .child(el().w(1.0).h_full().fill(pal.border))
-                        .child(detail),
-                )
-                .child(status),
+                        .grow(1.0)
+                        .min_h(0.0),
+                ),
         )
 }
 
@@ -68,13 +103,14 @@ fn initial_of(name: &str) -> String {
     }
 }
 
-fn tab_icon(kind: ProjectKind) -> Icon {
-    match kind {
-        ProjectKind::All => Icon::Folder,
-        ProjectKind::Shared => Icon::Globe,
-        ProjectKind::NotShared => Icon::Lock,
-        ProjectKind::Trashed => Icon::Trash,
-    }
+fn tab_icon(kind: ProjectKind, color: Color) -> El {
+    let glyph = match kind {
+        ProjectKind::All => ic::FOLDER,
+        ProjectKind::Shared => ic::GLOBE,
+        ProjectKind::NotShared => ic::LOCK,
+        ProjectKind::Trashed => ic::TRASH,
+    };
+    rune::icon(glyph, 16.0).color(color)
 }
 
 fn tab_label_key(kind: ProjectKind) -> &'static str {
@@ -86,12 +122,16 @@ fn tab_label_key(kind: ProjectKind) -> &'static str {
     }
 }
 
-fn sidebar_tab(s: &State, kind: ProjectKind, pal: &Palette, lang: Lang) -> El {
+fn sidebar_tab(s: &State, kind: ProjectKind, p: Paint, lang: Lang) -> El {
     let active = s.tab == kind;
     let count = s.tab_count(kind).to_string();
-    let icon_color = if active { pal.accent_text } else { pal.text_2 };
-    let text_color = if active { pal.accent_text } else { pal.text_2 };
-    let count_color = if active { pal.accent_text } else { pal.text_3 };
+    let icon_color = if active {
+        p.k.c.icon_accent
+    } else {
+        p.k.c.icon_muted
+    };
+    let text_color = if active { p.text() } else { p.muted() };
+    let count_color = if active { p.muted() } else { p.faint() };
     let label = t(lang, tab_label_key(kind)).to_string();
     row()
         .key(format!("tab-{}", kind.list_segment()))
@@ -99,45 +139,41 @@ fn sidebar_tab(s: &State, kind: ProjectKind, pal: &Palette, lang: Lang) -> El {
         .label(label.clone())
         .a11y_selected(active)
         .focusable(true)
+        .focus_selected(active)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(34.0)
-        .px(10.0)
+        .h(NAV_H)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(8.0)
+        .radius(p.k.radius.md)
         .fill(if active {
-            pal.accent_soft
+            p.selection()
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(if active {
-            pal.accent_soft
-        } else {
-            pal.surface_2
-        })
+        .hover_fill(p.k.c.hover)
         .on_press(move |s: &mut State, tx: &mut Tx| s.set_tab(kind, tx))
-        .child(icon(tab_icon(kind), icon_color, 16.0))
+        .child(tab_icon(kind, icon_color))
         .child(
             text(label)
-                .font(TextStyle::new(12.5, 600.0))
+                .font(p.row_title(active))
                 .color(text_color)
                 .grow(1.0)
                 .shrink()
                 .truncate(),
         )
-        .child(
-            text(count)
-                .font(TextStyle::new(11.0, 600.0))
-                .color(count_color),
-        )
+        .child(text(count).font(p.tabular(p.k.ty.small)).color(count_color))
 }
 
-fn sidebar_link<F>(key: &str, ic: Icon, label: String, pal: &Palette, handler: F) -> El
-where
-    F: Fn(&mut State, &mut Tx) + 'static,
-{
+fn sidebar_link(
+    p: Paint,
+    key: &str,
+    icon: El,
+    label: String,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -146,143 +182,142 @@ where
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(32.0)
-        .px(10.0)
+        .h(NAV_H)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(8.0)
-        .hover_fill(pal.surface_2)
-        .on_press(handler)
-        .child(icon(ic, pal.text_2, 15.0))
+        .radius(p.k.radius.md)
+        .hover_fill(p.k.c.hover)
+        .on_press(press)
+        .child(icon)
         .child(
             text(label)
-                .font(TextStyle::new(12.0, 550.0))
-                .color(pal.text_2)
+                .font(p.k.ty.ui)
+                .color(p.muted())
                 .grow(1.0)
                 .shrink()
                 .truncate(),
         )
 }
 
-fn sidebar_view(s: &State, pal: &Palette, lang: Lang) -> El {
-    let (acct_name, acct_initial) = match s.active_account() {
-        Some(a) => (a.meta.username.clone(), initial_of(&a.meta.username)),
-        None => (t(lang, "error.no_accounts").to_string(), "?".to_string()),
+fn sidebar_view(s: &State, p: Paint, lang: Lang) -> El {
+    let account = s.active_account();
+    let (acct_name, acct_initial, needs_relogin) = match account {
+        Some(a) => (
+            a.meta.username.clone(),
+            initial_of(&a.meta.username),
+            a.needs_login,
+        ),
+        None => (
+            t(lang, "error.no_accounts").to_string(),
+            "?".to_string(),
+            false,
+        ),
     };
 
     let header = row()
+        .key("sidebar-header")
         .w_full()
+        .h(40.0)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .child(brand_mark(28.0, pal.dark))
+        .child(ic::brand_mark(22.0, p))
         .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(1.0)
-                .child(
-                    text("ScratchUploder")
-                        .font(TextStyle::new(14.0, 700.0))
-                        .color(pal.text),
-                )
-                .child(
-                    text(t(lang, "app.tagline").to_string())
-                        .font(TextStyle::new(10.0, 450.0))
-                        .color(pal.text_3)
-                        .truncate(),
-                ),
+            text("ScratchUploder")
+                .font(TextStyle::new(13.0, 600.0).lh(20.0).tracking(-0.1))
+                .color(p.text())
+                .truncate(),
         );
 
-    let account_btn = row()
-        .key("account-btn")
+    let avatar = el()
+        .size(22.0, 22.0)
+        .radius(11.0)
+        .fill(p.k.c.layer_03)
+        .border(p.hair, p.k.c.border_muted)
+        .center()
+        .child(
+            text(acct_initial)
+                .font(TextStyle::new(11.0, 600.0).lh(14.0))
+                .color(p.text()),
+        );
+
+    let mut account_btn = row()
+        .key("account-switcher")
         .role("button")
         .label(t(lang, "sidebar.accounts").to_string())
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(10.0)
+        .h(36.0)
+        .px(8.0)
+        .gap(8.0)
         .center_y()
-        .radius(10.0)
-        .fill(pal.surface)
-        .border(1.0, pal.border)
-        .hover_fill(pal.surface_2)
+        .radius(p.k.radius.md)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(p.k.c.hover)
         .on_press(|s: &mut State, tx: &mut Tx| s.open_accounts(tx))
+        .child(avatar)
         .child(
-            el().size(26.0, 26.0)
-                .radius(13.0)
-                .fill(pal.accent_soft)
-                .center()
-                .shrink()
-                .child(
-                    text(acct_initial)
-                        .font(TextStyle::new(11.5, 700.0))
-                        .color(pal.accent_text),
-                ),
-        )
-        .child(
-            col()
+            text(acct_name)
+                .font(p.k.ty.ui)
+                .color(p.text())
                 .grow(1.0)
                 .shrink()
-                .gap(1.0)
-                .child(
-                    text(acct_name)
-                        .font(TextStyle::new(12.5, 600.0))
-                        .color(pal.text)
-                        .truncate(),
-                )
-                .child(
-                    text(t(lang, "sidebar.accounts").to_string())
-                        .font(TextStyle::new(10.5, 500.0))
-                        .color(pal.text_3)
-                        .truncate(),
-                ),
-        )
-        .child(icon(Icon::ChevronDown, pal.text_3, 14.0));
+                .truncate(),
+        );
+    if needs_relogin {
+        account_btn = account_btn.child(rune::icon(ic::WARNING, 14.0).color(p.warning()));
+    }
+    account_btn = account_btn.child(rune::icon(ic::CHEVRON_DOWN, 14.0).color(p.muted()));
 
-    let mut tabs = col().w_full().gap(4.0);
+    let mut tabs = col().key("tabs").w_full().gap(2.0);
     for kind in PROJECT_KINDS {
-        tabs = tabs.child(sidebar_tab(s, kind, pal, lang));
+        tabs = tabs.child(sidebar_tab(s, kind, p, lang));
     }
 
-    let mut sidebar = col()
-        .key("sidebar")
-        .w(232.0)
-        .min_w(232.0)
-        .h_full()
-        .fill(pal.bg_soft)
-        .padding(14.0)
-        .gap(10.0)
+    let mut main = col()
+        .key("sidebar-main")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pt(12.0)
+        .pl(12.0)
+        .pr(12.0)
+        .pb(6.0)
+        .gap(4.0)
         .child(header)
         .child(account_btn)
+        .child(el().h(2.0))
         .child(tabs)
         .child(el().grow(1.0));
 
-    if s.active_account().is_some_and(|a| a.needs_login) {
-        sidebar = sidebar.child(
+    if needs_relogin {
+        let (fill, border, ink) = tone_colors(p, Tone::Danger);
+        main = main.child(
             row()
-                .key("sidebar-relogin")
+                .key("relogin-active")
                 .role("button")
                 .label(t(lang, "account.relogin").to_string())
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .w_full()
-                .h(34.0)
-                .px(10.0)
+                .h(32.0)
+                .px(8.0)
                 .gap(8.0)
                 .center_y()
-                .radius(8.0)
-                .fill(pal.danger_soft)
-                .hover_fill(pal.danger_soft)
+                .radius(p.k.radius.md)
+                .fill(fill)
+                .border(p.hair, border)
+                .hover_fill(p.k.c.hover)
                 .on_press(|s: &mut State, tx: &mut Tx| s.relogin_active(tx))
-                .child(icon(Icon::Warning, pal.danger_text, 15.0))
+                .child(rune::icon(ic::WARNING, 15.0).color(ink))
                 .child(
-                    text(t(lang, "account.relogin").to_string())
-                        .font(TextStyle::new(12.0, 600.0))
-                        .color(pal.danger_text)
+                    text(t(lang, "account.relogin"))
+                        .font(TextStyle::new(12.5, 530.0).lh(16.0))
+                        .color(ink)
                         .grow(1.0)
                         .shrink()
                         .truncate(),
@@ -290,469 +325,481 @@ fn sidebar_view(s: &State, pal: &Palette, lang: Lang) -> El {
         );
     }
 
-    sidebar.child(
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(sidebar_link(
-                "nav-history",
-                Icon::History,
-                t(lang, "sidebar.history").to_string(),
-                pal,
-                State::open_history,
-            ))
-            .child(sidebar_link(
-                "nav-settings",
-                Icon::Sliders,
-                t(lang, "sidebar.settings").to_string(),
-                pal,
-                State::open_settings,
-            )),
-    )
+    let footer = col()
+        .key("sidebar-footer")
+        .w_full()
+        .pl(12.0)
+        .pr(12.0)
+        .pt(8.0)
+        .pb(10.0)
+        .gap(2.0)
+        .child(sidebar_link(
+            p,
+            "nav-history",
+            rune::icon(ic::HISTORY, 16.0).color(p.k.c.icon_muted),
+            t(lang, "sidebar.history").to_string(),
+            |s: &mut State, tx: &mut Tx| s.open_history(tx),
+        ))
+        .child(sidebar_link(
+            p,
+            "nav-settings",
+            rune::icon(ic::SETTINGS, 16.0).color(p.k.c.icon_muted),
+            t(lang, "sidebar.settings").to_string(),
+            |s: &mut State, tx: &mut Tx| s.open_settings(tx),
+        ));
+
+    col()
+        .key("sidebar")
+        .role("navigation")
+        .label("ScratchUploder")
+        .w(SIDEBAR_W)
+        .min_w(SIDEBAR_W)
+        .h_full()
+        .min_h(0.0)
+        .child(main)
+        .child(hairline(p, "sidebar-rule").w_full())
+        .child(footer)
 }
 
-// ---------------------------------------------------------------------- toolbar
+// ---------------------------------------------------------------------- header
 
 fn search_access(s: &mut State) -> &mut TextEdit {
     &mut s.query
 }
 
-fn search_box(s: &State, pal: &Palette, lang: Lang) -> El {
+fn search_box(s: &State, p: Paint, lang: Lang) -> El {
     row()
-        .grow(1.0)
-        .shrink()
-        .max_w(380.0)
-        .h(36.0)
-        .px(10.0)
-        .gap(8.0)
+        .key("search-box")
+        .w(220.0)
+        .h(30.0)
+        .px(8.0)
+        .gap(6.0)
         .center_y()
-        .radius(9.0)
-        .fill(pal.surface)
-        .border(1.0, pal.border)
-        .child(icon(Icon::Search, pal.text_3, 15.0))
+        .radius(p.k.radius.md)
+        .fill(p.k.c.layer_02)
+        .border(p.hair, p.k.c.border_muted)
+        .child(rune::icon(ic::SEARCH, 14.0).color(p.faint()))
         .child(
-            style_input(text_input(&s.query, type_::BODY), pal)
+            text_input(&s.query, type_::BODY)
                 .key("search-input")
-                .label(t(lang, "toolbar.search_label").to_string())
-                .placeholder(t(lang, "toolbar.search_placeholder"), pal.text_3)
+                .label(t(lang, "toolbar.search_label"))
+                .placeholder(t(lang, "toolbar.search_placeholder"), p.faint())
                 .single_line()
                 .grow(1.0)
                 .shrink()
-                .h(32.0)
-                .px(4.0)
-                .color(pal.text)
+                .min_w(0.0)
+                .h(28.0)
+                .px(2.0)
+                .color(p.text())
                 .fill(Color::TRANSPARENT)
                 .border(0.0, Color::TRANSPARENT)
                 .focus_border(Color::TRANSPARENT)
-                .on_edit(search_access),
+                .on_edit(search_access)
+                .on_input_change(|s: &mut State, tx: &mut Tx| {
+                    if !s.selection.is_empty() || s.focused.is_some() || s.anchor.is_some() {
+                        s.clear_selection(tx);
+                    }
+                }),
         )
 }
 
-fn toolbar_view(s: &State, pal: &Palette, lang: Lang) -> El {
-    let mut export_btn = button_with_icon(
-        t(lang, "toolbar.export_zip"),
-        ButtonKind::Secondary,
-        Icon::Archive,
-        pal,
-    )
-    .key("export-btn");
-    if s.selection.is_empty() {
-        export_btn = export_btn.opacity(0.5).disabled(true);
-    } else {
-        export_btn = export_btn.on_press(|s: &mut State, tx: &mut Tx| s.export_selected_zip(tx));
+fn pane_header(s: &State, vis: &[&Project], p: Paint, lang: Lang, has_selection: bool) -> El {
+    let title = t(lang, tab_label_key(s.tab)).to_string();
+
+    let sort_label = format!(
+        "{} {}",
+        t(lang, s.sort.label_key()),
+        if s.sort_asc { "↑" } else { "↓" }
+    );
+    let dir_label = t(lang, if s.sort_asc { "sort.asc" } else { "sort.desc" });
+
+    let mut refresh = icon_button_ghost(
+        p,
+        "refresh-btn",
+        ic::REFRESH,
+        t(lang, "toolbar.refresh"),
+        |s: &mut State, tx: &mut Tx| s.refresh(tx),
+    );
+    if s.lists_refreshing || s.lists_loading {
+        refresh = refresh.opacity(0.55);
     }
 
-    let sort_dir_label = if s.sort_asc { "↑" } else { "↓" };
-    let sort_dir_a11y = t(lang, if s.sort_asc { "sort.asc" } else { "sort.desc" }).to_string();
-
-    col()
+    row()
+        .key("pane-header")
         .w_full()
+        .h(HEADER_H)
+        .px(16.0)
+        .gap(6.0)
+        .center_y()
         .child(
+            text(title)
+                .key("pane-title")
+                .role("heading")
+                .level(1)
+                .font(DISPLAY)
+                .color(p.text())
+                .shrink(),
+        )
+        .child(
+            text(format!("{}", vis.len()))
+                .font(p.tabular(DESCRIPTION))
+                .color(p.muted())
+                .shrink(),
+        )
+        .child(el().grow(1.0))
+        .child(search_box(s, p, lang))
+        .child(button(
+            p,
+            "sort-key",
+            sort_label,
+            ButtonKind::Ghost,
+            Some(ic::SORT),
+            |s: &mut State, tx: &mut Tx| s.cycle_sort(tx),
+        ))
+        .child(icon_button_ghost(
+            p,
+            "sort-dir",
+            ic::CHEVRON_DOWN,
+            dir_label,
+            |s: &mut State, tx: &mut Tx| s.toggle_sort_dir(tx),
+        ))
+        .child(refresh)
+        .child(button_enabled(
+            p,
+            "export-btn",
+            t(lang, "toolbar.export_zip"),
+            ButtonKind::Secondary,
+            Some(ic::ARCHIVE),
+            has_selection && !s.op_busy(),
+            |s: &mut State, tx: &mut Tx| s.export_selected_zip(tx),
+        ))
+        .child(button(
+            p,
+            "upload-btn",
+            t(lang, "toolbar.upload"),
+            ButtonKind::Primary,
+            Some(ic::UPLOAD),
+            |s: &mut State, tx: &mut Tx| s.start_upload_dialog(tx),
+        ))
+}
+
+// ---------------------------------------------------------------------- banners
+
+fn banners(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> Option<El> {
+    if auth_issue {
+        let (fill, border, ink) = tone_colors(p, Tone::Danger);
+        Some(
             row()
+                .key("banner-auth")
+                .role("status")
                 .w_full()
-                .h(58.0)
+                .h(34.0)
                 .px(16.0)
                 .gap(8.0)
                 .center_y()
-                .fill(pal.bg)
-                .child(search_box(s, pal, lang))
+                .fill(fill)
+                .border(p.hair, border)
+                .child(rune::icon(ic::WARNING, 15.0).color(ink))
                 .child(
-                    button_with_icon(
-                        t(lang, s.sort.label_key()),
-                        ButtonKind::Secondary,
-                        Icon::Sort,
-                        pal,
-                    )
-                    .key("sort-key")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.cycle_sort(tx)),
+                    text(t(lang, "error.auth_expired"))
+                        .font(TextStyle::new(12.0, 530.0).lh(16.0))
+                        .color(ink)
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
                 )
-                .child(
-                    button(sort_dir_label, ButtonKind::Secondary, pal)
-                        .key("sort-dir")
-                        .label(sort_dir_a11y)
-                        .on_press(|s: &mut State, tx: &mut Tx| s.toggle_sort_dir(tx)),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    icon_button(Icon::Refresh, t(lang, "toolbar.refresh"), pal)
-                        .key("refresh-btn")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.refresh(tx)),
-                )
-                .child(
-                    button_with_icon(
-                        t(lang, "toolbar.upload"),
-                        ButtonKind::Primary,
-                        Icon::Upload,
-                        pal,
-                    )
-                    .key("upload-btn")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.start_upload_dialog(tx)),
-                )
-                .child(export_btn),
+                .child(quiet_button(
+                    p,
+                    "banner-relogin",
+                    t(lang, "account.relogin"),
+                    |s: &mut State, tx: &mut Tx| s.relogin_active(tx),
+                )),
         )
-        .child(el().w_full().h(1.0).fill(pal.border))
+    } else if s.lists_offline {
+        let (fill, border, ink) = tone_colors(p, Tone::Warning);
+        Some(
+            row()
+                .key("banner-offline")
+                .role("status")
+                .w_full()
+                .h(34.0)
+                .px(16.0)
+                .gap(8.0)
+                .center_y()
+                .fill(fill)
+                .border(p.hair, border)
+                .child(rune::icon(ic::INFO, 15.0).color(ink))
+                .child(
+                    text(t(lang, "status.offline"))
+                        .font(TextStyle::new(12.0, 530.0).lh(16.0))
+                        .color(ink)
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(quiet_button(
+                    p,
+                    "banner-retry",
+                    t(lang, "action.retry"),
+                    |s: &mut State, tx: &mut Tx| s.refresh(tx),
+                )),
+        )
+    } else if let Some(err) = &s.lists_error {
+        let (fill, border, ink) = tone_colors(p, Tone::Warning);
+        Some(
+            row()
+                .key("banner-error")
+                .role("status")
+                .w_full()
+                .h(34.0)
+                .px(16.0)
+                .gap(8.0)
+                .center_y()
+                .fill(fill)
+                .border(p.hair, border)
+                .child(rune::icon(ic::WARNING, 15.0).color(ink))
+                .child(
+                    text(err.clone())
+                        .font(TextStyle::new(12.0, 530.0).lh(16.0))
+                        .color(ink)
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(quiet_button(
+                    p,
+                    "banner-retry",
+                    t(lang, "action.retry"),
+                    |s: &mut State, tx: &mut Tx| s.refresh(tx),
+                )),
+        )
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------- selection bar
 
-fn selection_bar(s: &State, vis: &[&Project], pal: &Palette, lang: Lang) -> El {
-    let all_selected = !vis.is_empty() && vis.iter().all(|p| s.selection.contains(&p.id));
-    let some_selected = !all_selected && vis.iter().any(|p| s.selection.contains(&p.id));
+fn selection_bar(s: &State, count: usize, p: Paint, lang: Lang) -> El {
+    let n = count.to_string();
+    let mut actions = row().gap(4.0).center_y();
+    if s.tab == ProjectKind::Trashed {
+        actions = actions
+            .child(button(
+                p,
+                "bulk-restore",
+                t(lang, "bulk.restore"),
+                ButtonKind::Secondary,
+                Some(ic::RESTORE),
+                |s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Restore, tx),
+            ))
+            .child(button(
+                p,
+                "bulk-delete",
+                t(lang, "bulk.delete"),
+                ButtonKind::DangerGhost,
+                Some(ic::TRASH),
+                |s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::DeleteForever, tx),
+            ));
+    } else {
+        actions = actions
+            .child(button(
+                p,
+                "bulk-share",
+                t(lang, "bulk.share"),
+                ButtonKind::Ghost,
+                Some(ic::GLOBE),
+                |s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Share, tx),
+            ))
+            .child(button(
+                p,
+                "bulk-unshare",
+                t(lang, "bulk.unshare"),
+                ButtonKind::Ghost,
+                Some(ic::LOCK),
+                |s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Unshare, tx),
+            ))
+            .child(button(
+                p,
+                "bulk-trash",
+                t(lang, "bulk.trash"),
+                ButtonKind::Ghost,
+                Some(ic::TRASH),
+                |s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Trash, tx),
+            ));
+    }
 
-    let mut sel_box = el()
-        .size(18.0, 18.0)
-        .radius(5.0)
-        .center()
+    col()
+        .key("selection-bar-wrap")
+        .w_full()
         .shrink()
-        .fill(if all_selected || some_selected {
-            pal.accent
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            1.5,
-            if all_selected || some_selected {
-                pal.accent
-            } else {
-                pal.border_strong
-            },
-        );
-    if all_selected {
-        sel_box = sel_box.child(icon(Icon::Check, Color::WHITE, 12.0));
-    } else if some_selected {
-        sel_box = sel_box.child(el().w(9.0).h(2.0).radius(1.0).fill(Color::WHITE));
-    }
-
-    let mut select_all = row()
-        .key("select-all")
-        .role("checkbox")
-        .label(t(lang, "selection.select_all").to_string())
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .gap(6.0)
-        .center_y()
-        .on_press(|s: &mut State, tx: &mut Tx| s.toggle_select_all(tx))
-        .child(sel_box)
-        .child(
-            text(t(lang, "selection.select_all").to_string())
-                .font(TextStyle::new(12.0, 550.0))
-                .color(pal.text_2),
-        );
-    select_all = if all_selected {
-        select_all.checked(true)
-    } else if some_selected {
-        select_all.checked_mixed()
-    } else {
-        select_all.checked(false)
-    };
-
-    let mut bar = row()
-        .w_full()
-        .h(42.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .fill(pal.bg_soft)
-        .child(select_all);
-
-    if s.selection.is_empty() {
-        bar = bar.child(el().grow(1.0)).child(
-            text(format!("{} / {}", vis.len(), s.tab_count(s.tab)))
-                .font(TextStyle::new(11.5, 500.0))
-                .color(pal.text_3),
-        );
-    } else {
-        let n = s.selection.len().to_string();
-        bar = bar
-            .child(
-                text(tf(lang, "selection.count", &[("n", n.as_str())]))
-                    .font(TextStyle::new(12.0, 600.0))
-                    .color(pal.accent_text),
-            )
-            .child(
-                button(t(lang, "selection.clear"), ButtonKind::Ghost, pal)
-                    .key("selection-clear")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.clear_selection(tx)),
-            )
-            .child(el().grow(1.0));
-        if s.tab == ProjectKind::Trashed {
-            bar = bar
-                .child(
-                    button_with_icon(
-                        t(lang, "bulk.restore"),
-                        ButtonKind::Secondary,
-                        Icon::Restore,
-                        pal,
-                    )
-                    .key("bulk-restore")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Restore, tx)),
-                )
-                .child(
-                    button_with_icon(
-                        t(lang, "bulk.delete"),
-                        ButtonKind::DangerGhost,
-                        Icon::Trash,
-                        pal,
-                    )
-                    .key("bulk-delete")
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        s.request_bulk(BulkAction::DeleteForever, tx)
-                    }),
-                );
-        } else {
-            bar = bar
-                .child(
-                    button_with_icon(
-                        t(lang, "bulk.share"),
-                        ButtonKind::Secondary,
-                        Icon::Globe,
-                        pal,
-                    )
-                    .key("bulk-share")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Share, tx)),
-                )
-                .child(
-                    button_with_icon(
-                        t(lang, "bulk.unshare"),
-                        ButtonKind::Secondary,
-                        Icon::Lock,
-                        pal,
-                    )
-                    .key("bulk-unshare")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.request_bulk(BulkAction::Unshare, tx)),
-                )
-                .child(
-                    button_with_icon(t(lang, "bulk.trash"), ButtonKind::Ghost, Icon::Trash, pal)
-                        .key("bulk-trash")
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.request_bulk(BulkAction::Trash, tx)
-                        }),
-                );
-        }
-    }
-
-    col()
-        .w_full()
-        .child(bar)
-        .child(el().w_full().h(1.0).fill(pal.border))
-}
-
-// ---------------------------------------------------------------------- center / grid
-
-fn badge_kind_for(b: Badge) -> BadgeKind {
-    match b {
-        Badge::Shared => BadgeKind::Success,
-        Badge::Unshared => BadgeKind::Neutral,
-        Badge::Trash => BadgeKind::Danger,
-    }
-}
-
-fn placeholder_tile(id: u64, pal: &Palette, height: f32, radius: f32) -> El {
-    let hue = placeholder_hue(id);
-    let top = color::oklch(0.68, 0.10, hue);
-    let bottom = color::oklch(0.52, 0.12, hue + 35.0);
-    col()
-        .w_full()
-        .h(height)
-        .radius(radius)
-        .linear_gradient(2.0, [(0.0, top), (1.0, bottom)])
-        .center()
-        .child(icon(
-            Icon::Upload,
-            Color::WHITE.alpha(0.85),
-            (height * 0.22).max(18.0),
-        ))
-        .opacity(if pal.dark { 0.9 } else { 1.0 })
-}
-
-fn thumbnail_tile(s: &State, p: &Project, pal: &Palette, height: f32, radius: f32) -> El {
-    if let Some(px) = s.thumbs.get(&p.id) {
-        el().w_full()
-            .h(height)
-            .radius(radius)
-            .pixels_fit(px, SurfaceFit::Fill)
-    } else {
-        placeholder_tile(p.id, pal, height, radius)
-    }
-}
-
-fn project_card(s: &State, p: &Project, pal: &Palette, lang: Lang) -> El {
-    let id = p.id;
-    let selected = s.selection.contains(&id);
-    let badge_kind = Badge::of(p, s.tab);
-    let badge_label = t(lang, badge_kind.label_key()).to_string();
-    let selected_fill = if pal.dark {
-        pal.surface_2
-    } else {
-        pal.accent_soft
-    };
-
-    let mut check = el()
-        .key(format!("check-{id}"))
-        .role("checkbox")
-        .label(p.title.clone())
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .absolute(14.0, 14.0)
-        .size(18.0, 18.0)
-        .radius(5.0)
-        .center()
-        .checked(selected)
-        .fill(if selected { pal.accent } else { pal.surface })
-        .border(
-            1.5,
-            if selected {
-                pal.accent
-            } else {
-                pal.border_strong
-            },
-        )
-        .on_press(move |s: &mut State, tx: &mut Tx| s.toggle_project(id, tx));
-    if selected {
-        check = check.child(icon(Icon::Check, Color::WHITE, 12.0));
-    }
-
-    col()
-        .key(format!("project-{id}"))
-        .role("listitem")
-        .w(196.0)
-        .radius(12.0)
-        .fill(if selected { selected_fill } else { pal.surface })
-        .border(
-            if selected { 1.5 } else { 1.0 },
-            if selected { pal.accent } else { pal.border },
-        )
-        .hover_fill(if selected {
-            selected_fill
-        } else {
-            pal.surface_2
-        })
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.click_project(id, tx))
-        .padding(8.0)
-        .gap(8.0)
-        .child(thumbnail_tile(s, p, pal, 122.0, 8.0))
-        .child(check)
-        .child(
-            text(p.title.clone())
-                .font(TextStyle::new(12.5, 600.0))
-                .color(pal.text)
-                .truncate(),
-        )
         .child(
             row()
+                .key("selection-bar")
                 .w_full()
+                .h(40.0)
+                .px(16.0)
+                .gap(8.0)
                 .center_y()
-                .gap(6.0)
-                .child(badge(badge_label, badge_kind_for(badge_kind), pal))
-                .child(el().grow(1.0))
                 .child(
-                    text(format!("#{}", p.id))
-                        .font(TextStyle::new(10.5, 500.0))
-                        .color(pal.text_3),
-                ),
+                    text(tf(lang, "selection.count", &[("n", n.as_str())]))
+                        .font(STRONG)
+                        .color(p.accent()),
+                )
+                .child(quiet_button(
+                    p,
+                    "selection-clear",
+                    t(lang, "selection.clear"),
+                    |s: &mut State, tx: &mut Tx| s.clear_selection(tx),
+                ))
+                .child(el().grow(1.0))
+                .child(actions),
         )
+        .child(hairline(p, "selection-rule").w_full())
 }
 
-fn banners(s: &State, pal: &Palette, lang: Lang, auth_issue: bool) -> Option<El> {
-    if auth_issue {
-        let msg = t(lang, "error.auth_expired").to_string();
-        let banner = row()
-            .key("banner-auth")
-            .w_full()
-            .h(38.0)
-            .px(16.0)
-            .gap(8.0)
-            .center_y()
-            .fill(pal.danger_soft)
-            .child(icon(Icon::Warning, pal.danger_text, 15.0))
-            .child(
-                text(msg)
-                    .font(TextStyle::new(12.0, 550.0))
-                    .color(pal.danger_text)
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(
-                button(t(lang, "account.relogin"), ButtonKind::Secondary, pal)
-                    .key("banner-relogin")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.relogin_active(tx)),
-            );
-        Some(banner)
-    } else if s.lists_offline {
-        let banner = row()
-            .key("banner-offline")
-            .w_full()
-            .h(38.0)
-            .px(16.0)
-            .gap(8.0)
-            .center_y()
-            .fill(pal.warning_soft)
-            .child(icon(Icon::Info, pal.warning_text, 15.0))
-            .child(
-                text(t(lang, "status.offline").to_string())
-                    .font(TextStyle::new(12.0, 550.0))
-                    .color(pal.warning_text)
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(
-                button(t(lang, "action.retry"), ButtonKind::Ghost, pal)
-                    .key("banner-retry")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.refresh(tx)),
-            );
-        Some(banner)
-    } else if let Some(err) = &s.lists_error {
-        let banner = row()
-            .key("banner-error")
-            .w_full()
-            .h(38.0)
-            .px(16.0)
-            .gap(8.0)
-            .center_y()
-            .fill(pal.warning_soft)
-            .child(icon(Icon::Warning, pal.warning_text, 15.0))
-            .child(
-                text(err.clone())
-                    .font(TextStyle::new(12.0, 550.0))
-                    .color(pal.warning_text)
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(
-                button(t(lang, "action.retry"), ButtonKind::Ghost, pal)
-                    .key("banner-retry")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.refresh(tx)),
-            );
-        Some(banner)
-    } else {
-        None
+// ---------------------------------------------------------------------- list column
+
+fn badge_tone(b: Badge) -> Tone {
+    match b {
+        Badge::Shared => Tone::Success,
+        Badge::Unshared => Tone::Neutral,
+        Badge::Trash => Tone::Danger,
     }
+}
+
+/// Low-chroma gradient pair for a project's placeholder art, dark/light aware.
+fn placeholder_gradient(id: u64, p: Paint) -> (Color, Color, Color) {
+    let hue = placeholder_hue(id);
+    let jitter = (id % 5) as f32 * 0.018;
+    if p.dark {
+        let l1 = 0.33 + jitter;
+        let l2 = 0.25 + jitter * 0.5;
+        let c1 = rune::oklch(l1, 0.045, hue);
+        let c2 = rune::oklch(l2, 0.05, hue + 24.0);
+        (c1, c2, p.k.c.text_base.alpha(0.42))
+    } else {
+        let l1 = 0.905 - jitter * 0.4;
+        let l2 = 0.84 - jitter * 0.4;
+        let c1 = rune::oklch(l1, 0.024, hue);
+        let c2 = rune::oklch(l2, 0.03, hue + 24.0);
+        (c1, c2, p.k.c.text_base.alpha(0.38))
+    }
+}
+
+fn list_thumbnail(s: &State, project: &Project, p: Paint) -> El {
+    let id = project.id;
+    if let Some(px) = s.thumbs.get(&id) {
+        el().key(format!("thumb-{id}"))
+            .size(48.0, 36.0)
+            .radius(p.k.radius.sm)
+            .fill(p.k.c.layer_02)
+            .pixels_fit(px, SurfaceFit::Fill)
+    } else {
+        let (c1, c2, glyph) = placeholder_gradient(id, p);
+        el().key(format!("thumb-{id}"))
+            .size(48.0, 36.0)
+            .radius(p.k.radius.sm)
+            .linear_gradient(2.2, [(0.0, c1), (1.0, c2)])
+            .border(p.hair, p.k.c.border_muted)
+            .center()
+            .child(rune::icon(ic::FOLDER, 14.0).color(glyph))
+    }
+}
+
+fn project_row(
+    s: &State,
+    project: &Project,
+    p: Paint,
+    lang: Lang,
+    selected_for_bulk: bool,
+    is_focused: bool,
+    now: i64,
+) -> El {
+    let id = project.id;
+    let active = selected_for_bulk || is_focused;
+    let badge = Badge::of(project, s.tab);
+    let badge_label = t(lang, badge.label_key()).to_string();
+    let time_label = project
+        .modified_at
+        .as_deref()
+        .map(|iso| relative_time(iso, now, lang))
+        .unwrap_or_else(|| "—".to_string());
+
+    let fill = if selected_for_bulk {
+        p.selection()
+    } else if is_focused {
+        p.k.c.layer_02
+    } else {
+        Color::TRANSPARENT
+    };
+
+    row()
+        .key(format!("project-{id}"))
+        .role("listitem")
+        .label(project.title.clone())
+        .a11y_selected(active)
+        .w_full()
+        .min_h(ITEM_H)
+        .px(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(p.k.radius.md)
+        .fill(fill)
+        .hover_fill(p.k.c.hover)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.click_project(id, tx))
+        .child(checkbox(
+            p,
+            &format!("check-{id}"),
+            selected_for_bulk,
+            false,
+            &project.title,
+            move |s: &mut State, tx: &mut Tx| s.toggle_project(id, tx),
+        ))
+        .child(list_thumbnail(s, project, p))
+        .child(
+            col()
+                .key("row-text")
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(project.title.clone())
+                                .font(p.row_title(active))
+                                .color(p.text())
+                                .grow(1.0)
+                                .shrink()
+                                .truncate(),
+                        )
+                        .child(
+                            text(time_label)
+                                .font(p.tabular(META))
+                                .color(p.faint())
+                                .shrink(),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(tone_tag(p, "badge", badge_label, badge_tone(badge)))
+                        .child(
+                            text(format!("#{}", id))
+                                .font(p.tabular(META))
+                                .color(p.faint())
+                                .shrink(),
+                        ),
+                ),
+        )
 }
 
 fn empty_tab_message(tab: ProjectKind) -> &'static str {
@@ -764,138 +811,210 @@ fn empty_tab_message(tab: ProjectKind) -> &'static str {
     }
 }
 
-fn center_view(s: &State, vis: &[&Project], pal: &Palette, lang: Lang, auth_issue: bool) -> El {
-    let content: El = if vis.is_empty() {
-        if s.lists_loading && s.tab_projects().is_empty() {
-            col()
-                .key("grid-loading")
-                .w_full()
-                .padding(56.0)
-                .gap(10.0)
-                .center()
-                .child(icon(Icon::Refresh, pal.text_3, 28.0))
-                .child(
-                    text(t(lang, "status.loading").to_string())
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(pal.text_2),
-                )
-        } else if auth_issue && s.tab_projects().is_empty() {
-            col()
-                .key("grid-auth-error")
-                .w_full()
-                .padding(56.0)
-                .gap(10.0)
-                .center()
-                .child(icon(Icon::Warning, pal.danger_text, 28.0))
-                .child(
-                    text(t(lang, "error.auth_expired").to_string())
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(pal.text_2)
-                        .max_w(380.0)
-                        .wrap(),
-                )
-                .child(
-                    button(t(lang, "account.relogin"), ButtonKind::Primary, pal)
-                        .key("grid-relogin")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.relogin_active(tx)),
-                )
-        } else if s.lists_error.is_some() && s.tab_projects().is_empty() {
-            let err = s
-                .lists_error
-                .clone()
-                .unwrap_or_else(|| t(lang, "error.load").to_string());
-            col()
-                .key("grid-error")
-                .w_full()
-                .padding(56.0)
-                .gap(10.0)
-                .center()
-                .child(icon(Icon::Warning, pal.danger_text, 28.0))
-                .child(
-                    text(err)
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(pal.text_2)
-                        .max_w(380.0)
-                        .wrap(),
-                )
-                .child(
-                    button(t(lang, "action.retry"), ButtonKind::Primary, pal)
-                        .key("grid-retry")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.refresh(tx)),
-                )
-        } else if !s.query.text.trim().is_empty() {
-            let q = s.query.text.trim().to_string();
-            col()
-                .key("grid-search-empty")
-                .w_full()
-                .padding(56.0)
-                .gap(10.0)
-                .center()
-                .child(icon(Icon::Search, pal.text_3, 28.0))
-                .child(
-                    text(tf(lang, "empty.search", &[("q", q.as_str())]))
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(pal.text_2)
-                        .max_w(380.0)
-                        .wrap(),
-                )
-                .child(
-                    button(t(lang, "action.cancel"), ButtonKind::Ghost, pal)
-                        .key("grid-search-clear")
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.query.replace_text("");
-                            tx.instant();
-                        }),
-                )
-        } else {
-            col()
-                .key("grid-empty")
-                .w_full()
-                .padding(56.0)
-                .gap(10.0)
-                .center()
-                .child(icon(Icon::Folder, pal.text_3, 32.0))
-                .child(
-                    text(t(lang, empty_tab_message(s.tab)).to_string())
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(pal.text_2)
-                        .max_w(380.0)
-                        .wrap(),
-                )
-        }
-    } else {
-        let mut grid = row().w_full().flex_wrap().gap(12.0);
-        for p in vis.iter().copied() {
-            grid = grid.child(project_card(s, p, pal, lang));
-        }
+fn state_callout(
+    p: Paint,
+    key: &str,
+    message: String,
+    tone: Tone,
+    action_key: &str,
+    action_label: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let (fill, border, ink) = tone_colors(p, tone);
+    col().key(key).w_full().px(16.0).pt(16.0).child(
         col()
             .w_full()
-            .padding(16.0)
-            .gap(12.0)
-            .child(grid)
-            .child(el().h(8.0))
+            .padding(14.0)
+            .gap(10.0)
+            .radius(p.k.radius.lg)
+            .fill(fill)
+            .border(p.hair, border)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(rune::icon(ic::WARNING, 16.0).color(ink))
+                    .child(
+                        text(message)
+                            .font(TextStyle::new(13.0, 440.0).lh(20.0))
+                            .color(ink)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            )
+            .child(row().w_full().justify_end().child(button(
+                p,
+                action_key,
+                action_label,
+                ButtonKind::Secondary,
+                None,
+                press,
+            ))),
+    )
+}
+
+fn empty_list(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
+    if s.lists_loading && s.tab_projects().is_empty() {
+        col()
+            .key("grid-loading")
+            .w_full()
+            .padding(24.0)
+            .gap(8.0)
+            .center()
+            .child(rune::icon(ic::REFRESH, 22.0).color(p.faint()))
+            .child(
+                text(t(lang, "status.loading"))
+                    .font(DESCRIPTION)
+                    .color(p.muted())
+                    .wrap(),
+            )
+    } else if auth_issue && s.tab_projects().is_empty() {
+        state_callout(
+            p,
+            "grid-auth-error",
+            t(lang, "error.auth_expired").to_string(),
+            Tone::Danger,
+            "grid-relogin",
+            t(lang, "account.relogin"),
+            |s: &mut State, tx: &mut Tx| s.relogin_active(tx),
+        )
+    } else if s.lists_error.is_some() && s.tab_projects().is_empty() {
+        let err = s
+            .lists_error
+            .clone()
+            .unwrap_or_else(|| t(lang, "error.load").to_string());
+        state_callout(
+            p,
+            "grid-error",
+            err,
+            Tone::Danger,
+            "grid-retry",
+            t(lang, "action.retry"),
+            |s: &mut State, tx: &mut Tx| s.refresh(tx),
+        )
+    } else if !s.query.text.trim().is_empty() {
+        let q = s.query.text.trim().to_string();
+        col()
+            .key("grid-search-empty")
+            .w_full()
+            .padding(24.0)
+            .gap(10.0)
+            .center()
+            .child(rune::icon(ic::SEARCH, 24.0).color(p.faint()))
+            .child(
+                text(tf(lang, "empty.search", &[("q", q.as_str())]))
+                    .font(TextStyle::new(13.0, 440.0).lh(20.0))
+                    .color(p.muted())
+                    .max_w(280.0)
+                    .wrap()
+                    .align(Align::Center),
+            )
+            .child(button(
+                p,
+                "grid-search-clear",
+                t(lang, "action.cancel"),
+                ButtonKind::Ghost,
+                None,
+                |s: &mut State, tx: &mut Tx| {
+                    s.query.replace_text("");
+                    tx.instant();
+                },
+            ))
+    } else {
+        col()
+            .key("grid-empty")
+            .w_full()
+            .padding(24.0)
+            .gap(10.0)
+            .center()
+            .child(rune::icon(ic::FOLDER, 24.0).color(p.faint()))
+            .child(
+                text(t(lang, empty_tab_message(s.tab)))
+                    .font(TextStyle::new(13.0, 440.0).lh(20.0))
+                    .color(p.muted())
+                    .max_w(280.0)
+                    .wrap()
+                    .align(Align::Center),
+            )
+    }
+}
+
+fn list_column(
+    s: &State,
+    vis: &[&Project],
+    p: Paint,
+    lang: Lang,
+    auth_issue: bool,
+    now: i64,
+) -> El {
+    let all_selected = !vis.is_empty() && vis.iter().all(|p| s.selection.contains(&p.id));
+    let some_selected = !all_selected && vis.iter().any(|p| s.selection.contains(&p.id));
+
+    let content = if vis.is_empty() {
+        empty_list(s, p, lang, auth_issue)
+    } else {
+        let mut rows = col()
+            .key("project-list")
+            .role("list")
+            .w_full()
+            .gap(2.0)
+            .px(10.0)
+            .pb(16.0)
+            .pt(4.0);
+        for project in vis.iter().copied() {
+            let selected = s.selection.contains(&project.id);
+            let focused = s.focused == Some(project.id);
+            rows = rows.child(project_row(s, project, p, lang, selected, focused, now));
+        }
+        rows
     };
 
-    let mut center = col()
-        .key("center")
-        .grow(1.0)
-        .shrink()
+    col()
+        .key("list-column")
+        .w(LIST_W)
         .h_full()
         .min_h(0.0)
-        .min_w(0.0)
-        .fill(pal.bg);
-    if let Some(banner) = banners(s, pal, lang, auth_issue) {
-        center = center.child(banner);
-    }
-    center.child(
-        col()
-            .key("grid-scroll")
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .scroll(ScrollSpec::default())
-            .child(content),
-    )
+        .child(
+            row()
+                .key("list-toolbar")
+                .w_full()
+                .h(36.0)
+                .px(16.0)
+                .gap(8.0)
+                .center_y()
+                .child(checkbox(
+                    p,
+                    "select-all",
+                    all_selected,
+                    some_selected,
+                    t(lang, "selection.select_all"),
+                    |s: &mut State, tx: &mut Tx| s.toggle_select_all(tx),
+                ))
+                .child(
+                    text(t(lang, "selection.select_all"))
+                        .key("select-all-label")
+                        .font(DESCRIPTION)
+                        .color(p.muted()),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(format!("{} / {}", vis.len(), s.tab_count(s.tab)))
+                        .font(p.tabular(META))
+                        .color(p.faint()),
+                ),
+        )
+        .child(
+            col()
+                .key("list-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .child(content),
+        )
 }
 
 // ---------------------------------------------------------------------- detail pane
@@ -920,222 +1039,251 @@ fn format_number(n: u64) -> String {
     }
 }
 
-fn meta_row(label: String, value: String, pal: &Palette) -> El {
+fn fact_row(p: Paint, label: &str, value: &str, tabular: bool) -> El {
+    let value_style = if tabular {
+        p.tabular(p.k.ty.ui)
+    } else {
+        p.k.ty.ui
+    };
     row()
         .w_full()
-        .gap(8.0)
+        .py(7.0)
+        .gap(12.0)
+        .items_start()
         .child(
-            text(label)
-                .font(TextStyle::new(11.5, 450.0))
-                .color(pal.text_2)
-                .w(76.0),
+            text(label.to_string())
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .w(112.0),
         )
         .child(
-            text(value)
-                .font(TextStyle::new(11.5, 500.0))
-                .color(pal.text)
+            text(value.to_string())
+                .font(value_style)
+                .color(p.text())
                 .grow(1.0)
                 .shrink()
-                .truncate(),
+                .min_w(0.0)
+                .wrap(),
         )
 }
 
-fn stat_card(value: String, label: String, pal: &Palette) -> El {
+fn stat_col(p: Paint, value: String, label: String) -> El {
     col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .px(4.0)
-        .py(7.0)
         .gap(2.0)
-        .radius(8.0)
-        .fill(pal.surface)
-        .border(1.0, pal.border)
         .child(
             text(value)
-                .font(TextStyle::new(13.5, 650.0))
-                .color(pal.text),
+                .font(p.tabular(TextStyle::new(16.0, 600.0).lh(20.0)))
+                .color(p.text()),
         )
-        .child(
-            text(label)
-                .font(TextStyle::new(9.0, 500.0))
-                .color(pal.text_3)
-                .truncate(),
-        )
+        .child(text(label).font(META).color(p.muted()).truncate())
 }
 
-fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
+fn detail_placeholder(id: u64, p: Paint) -> El {
+    let (c1, c2, glyph) = placeholder_gradient(id, p);
+    el().key("detail-thumb")
+        .w_full()
+        .h(176.0)
+        .radius(p.k.radius.lg)
+        .linear_gradient(2.2, [(0.0, c1), (1.0, c2)])
+        .border(p.hair, p.k.c.border_muted)
+        .center()
+        .child(rune::icon(ic::FOLDER, 26.0).color(glyph))
+}
+
+fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
     let mut pane = col()
         .key("detail-pane")
-        .w(292.0)
-        .min_w(292.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .h_full()
-        .min_h(0.0)
-        .fill(pal.bg_soft)
-        .child(
-            row().w_full().h(42.0).px(16.0).center_y().child(
-                text(t(lang, "detail.title").to_string())
-                    .font(TextStyle::new(11.5, 600.0))
-                    .color(pal.text_2),
-            ),
-        )
-        .child(el().w_full().h(1.0).fill(pal.border));
+        .min_h(0.0);
 
-    if let Some(p) = s.focused_project() {
-        let id = p.id;
-        let badge_kind = Badge::of(p, s.tab);
-        let badge_label = t(lang, badge_kind.label_key()).to_string();
+    if let Some(project) = s.focused_project() {
+        let id = project.id;
+        let badge = Badge::of(project, s.tab);
+        let badge_label = t(lang, badge.label_key()).to_string();
 
-        let body = col()
-            .key("detail-scroll")
-            .grow(1.0)
-            .min_h(0.0)
+        let hero = if let Some(px) = s.thumbs.get(&id) {
+            el().key("detail-thumb")
+                .w_full()
+                .h(176.0)
+                .radius(p.k.radius.lg)
+                .fill(p.k.c.layer_02)
+                .pixels_fit(px, SurfaceFit::Fill)
+        } else {
+            detail_placeholder(id, p)
+        };
+
+        let mut meta = row()
             .w_full()
-            .padding(16.0)
-            .gap(10.0)
-            .scroll(ScrollSpec::default())
-            .child(thumbnail_tile(s, p, pal, 150.0, 10.0))
+            .gap(6.0)
+            .center_y()
+            .child(tone_tag(
+                p,
+                "detail-badge",
+                badge_label.clone(),
+                badge_tone(badge),
+            ))
             .child(
-                text(p.title.clone())
-                    .font(TextStyle::new(16.5, 650.0))
-                    .color(pal.text)
-                    .wrap(),
-            )
+                text(format!("#{}", id))
+                    .font(p.tabular(META))
+                    .color(p.faint())
+                    .shrink(),
+            );
+        if !project.author.trim().is_empty() {
+            meta = meta
+                .child(text("·").font(DESCRIPTION).color(p.faint()).shrink())
+                .child(
+                    text(project.author.trim().to_string())
+                        .font(DESCRIPTION)
+                        .color(p.muted())
+                        .shrink()
+                        .truncate(),
+                );
+        }
+
+        let desc_text = {
+            let trimmed = project.description.trim();
+            if trimmed.is_empty() {
+                text(t(lang, "detail.no_description").to_string())
+                    .font(BODY)
+                    .color(p.faint())
+                    .wrap()
+            } else {
+                text(trimmed.to_string()).font(BODY).color(p.text()).wrap()
+            }
+        };
+
+        let mut fact_items: Vec<(String, String, bool)> = vec![(
+            t(lang, "detail.status").to_string(),
+            t(lang, badge.label_key()).to_string(),
+            false,
+        )];
+        if !project.author.trim().is_empty() {
+            fact_items.push((
+                t(lang, "detail.author").to_string(),
+                project.author.trim().to_string(),
+                false,
+            ));
+        }
+        fact_items.push((t(lang, "detail.id").to_string(), format!("#{}", id), true));
+        let date_or_dash =
+            |v: Option<&str>| v.map(format_iso_short).unwrap_or_else(|| "—".to_string());
+        fact_items.push((
+            t(lang, "detail.created").to_string(),
+            date_or_dash(project.created_at.as_deref()),
+            false,
+        ));
+        fact_items.push((
+            t(lang, "detail.modified").to_string(),
+            date_or_dash(project.modified_at.as_deref()),
+            false,
+        ));
+        fact_items.push((
+            t(lang, "detail.shared_at").to_string(),
+            date_or_dash(project.shared_at.as_deref()),
+            false,
+        ));
+
+        let mut facts = col()
+            .key("detail-facts")
+            .w_full()
+            .gap(0.0)
+            .child(hairline(p, "detail-fact-top"));
+        for (i, (label, value, tabular)) in fact_items.iter().enumerate() {
+            facts = facts
+                .child(fact_row(p, label, value, *tabular))
+                .child(hairline(p, &format!("detail-fact-rule-{i}")));
+        }
+
+        let stats = col()
+            .key("detail-stats")
+            .w_full()
+            .gap(0.0)
             .child(
                 row()
                     .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(badge(badge_label, badge_kind_for(badge_kind), pal))
-                    .child(
-                        text(format!("#{}", p.id))
-                            .font(TextStyle::new(11.0, 500.0))
-                            .color(pal.text_3),
-                    ),
+                    .py(10.0)
+                    .gap(0.0)
+                    .child(stat_col(
+                        p,
+                        format_number(project.view_count),
+                        t(lang, "detail.views").to_string(),
+                    ))
+                    .child(stat_col(
+                        p,
+                        format_number(project.love_count),
+                        t(lang, "detail.loves").to_string(),
+                    ))
+                    .child(stat_col(
+                        p,
+                        format_number(project.favorite_count),
+                        t(lang, "detail.favorites").to_string(),
+                    ))
+                    .child(stat_col(
+                        p,
+                        format_number(project.remix_count),
+                        t(lang, "detail.remixes").to_string(),
+                    )),
             )
+            .child(hairline(p, "detail-stats-rule"));
+
+        let body = col()
+            .key("detail-body")
+            .w_full()
+            .pl(24.0)
+            .pr(16.0)
+            .pt(14.0)
+            .pb(12.0)
+            .gap(12.0)
+            .child(hero)
+            .child(
+                text(project.title.clone())
+                    .key("detail-title")
+                    .role("heading")
+                    .level(2)
+                    .font(HEADLINE)
+                    .color(p.text())
+                    .wrap(),
+            )
+            .child(meta)
             .child(
                 col()
                     .w_full()
                     .gap(4.0)
-                    .child(
-                        text(t(lang, "detail.description").to_string())
-                            .font(type_::SECTION)
-                            .color(pal.text_3),
-                    )
-                    .child({
-                        let trimmed = p.description.trim();
-                        if trimmed.is_empty() {
-                            text(t(lang, "detail.no_description").to_string())
-                                .font(TextStyle::new(12.0, 450.0))
-                                .color(pal.text_3)
-                                .wrap()
-                        } else {
-                            text(trimmed.to_string())
-                                .font(TextStyle::new(12.0, 450.0))
-                                .color(pal.text_2)
-                                .wrap()
-                        }
-                    }),
+                    .child(section_label(
+                        p,
+                        "detail-desc-label",
+                        t(lang, "detail.description"),
+                    ))
+                    .child(desc_text),
             )
-            .child(
-                col()
-                    .w_full()
-                    .gap(5.0)
-                    .child(meta_row(
-                        t(lang, "detail.id").to_string(),
-                        format!("#{}", p.id),
-                        pal,
-                    ))
-                    .child(meta_row(
-                        t(lang, "detail.status").to_string(),
-                        t(lang, badge_kind.label_key()).to_string(),
-                        pal,
-                    ))
-                    .child(meta_row(
-                        t(lang, "detail.author").to_string(),
-                        if p.author.trim().is_empty() {
-                            "—".to_string()
-                        } else {
-                            p.author.clone()
-                        },
-                        pal,
-                    ))
-                    .child(meta_row(
-                        t(lang, "detail.created").to_string(),
-                        p.created_at
-                            .as_deref()
-                            .map(format_iso_short)
-                            .unwrap_or_else(|| "—".to_string()),
-                        pal,
-                    ))
-                    .child(meta_row(
-                        t(lang, "detail.modified").to_string(),
-                        p.modified_at
-                            .as_deref()
-                            .map(format_iso_short)
-                            .unwrap_or_else(|| "—".to_string()),
-                        pal,
-                    ))
-                    .child(meta_row(
-                        t(lang, "detail.shared_at").to_string(),
-                        p.shared_at
-                            .as_deref()
-                            .map(format_iso_short)
-                            .unwrap_or_else(|| "—".to_string()),
-                        pal,
-                    )),
-            )
-            .child(
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .child(
-                        text(t(lang, "detail.stats").to_string())
-                            .font(type_::SECTION)
-                            .color(pal.text_3),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(5.0)
-                            .child(stat_card(
-                                format_number(p.view_count),
-                                t(lang, "detail.views").to_string(),
-                                pal,
-                            ))
-                            .child(stat_card(
-                                format_number(p.love_count),
-                                t(lang, "detail.loves").to_string(),
-                                pal,
-                            ))
-                            .child(stat_card(
-                                format_number(p.favorite_count),
-                                t(lang, "detail.favorites").to_string(),
-                                pal,
-                            ))
-                            .child(stat_card(
-                                format_number(p.remix_count),
-                                t(lang, "detail.remixes").to_string(),
-                                pal,
-                            )),
-                    ),
-            );
+            .child(facts)
+            .child(stats);
 
         let footer = col()
             .key("detail-footer")
             .w_full()
-            .padding(14.0)
+            .shrink()
+            .px(16.0)
+            .py(12.0)
             .gap(8.0)
             .child(
-                button_with_icon(
-                    t(lang, "detail.download"),
-                    ButtonKind::Primary,
-                    Icon::Download,
-                    pal,
-                )
-                .key("detail-download")
-                .w_full()
-                .on_press(move |s: &mut State, tx: &mut Tx| s.download_single(id, tx)),
+                row().w_full().child(
+                    button(
+                        p,
+                        "detail-download",
+                        t(lang, "detail.download"),
+                        ButtonKind::Secondary,
+                        Some(ic::DOWNLOAD),
+                        move |s: &mut State, tx: &mut Tx| s.download_single(id, tx),
+                    )
+                    .grow(1.0),
+                ),
             )
             .child(
                 row()
@@ -1143,50 +1291,66 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
                     .gap(8.0)
                     .center_y()
                     .child(
-                        button_with_icon(
+                        button(
+                            p,
+                            "detail-open-scratch",
                             t(lang, "detail.open_scratch"),
                             ButtonKind::Secondary,
-                            Icon::External,
-                            pal,
+                            Some(ic::EXTERNAL),
+                            move |s: &mut State, tx: &mut Tx| s.open_in_scratch(id, tx),
                         )
-                        .key("detail-open-scratch")
-                        .grow(1.0)
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.open_in_scratch(id, tx)),
+                        .grow(1.0),
                     )
-                    .child(
-                        icon_button(Icon::Pencil, t(lang, "detail.edit"), pal)
-                            .label(t(lang, "detail.edit").to_string())
-                            .key("detail-edit")
-                            .on_press(move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx)),
-                    ),
+                    .child(icon_button(
+                        p,
+                        "detail-edit",
+                        ic::PENCIL,
+                        t(lang, "detail.edit"),
+                        move |s: &mut State, tx: &mut Tx| s.open_edit_modal(id, tx),
+                    )),
             );
 
         pane = pane
-            .child(body)
-            .child(el().w_full().h(1.0).fill(pal.border))
+            .child(
+                col()
+                    .key("detail-scroll")
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .min_w(0.0)
+                    .w_full()
+                    .scroll(ScrollSpec::default())
+                    .child(body),
+            )
+            .child(hairline(p, "detail-footer-rule").w_full())
             .child(footer);
     } else {
+        let (c1, c2) = (p.k.c.layer_03, p.k.c.layer_01);
         pane = pane.child(
             col()
-                .key("detail-empty-wrap")
+                .key("detail-empty")
                 .grow(1.0)
+                .shrink()
                 .min_h(0.0)
                 .w_full()
                 .center()
-                .padding(16.0)
+                .gap(10.0)
+                .padding(24.0)
                 .child(
-                    col()
-                        .key("detail-empty")
-                        .max_w(230.0)
-                        .gap(10.0)
+                    el().size(44.0, 44.0)
+                        .radius(p.k.radius.xl)
+                        .linear_gradient(2.0, [(0.0, c1), (1.0, c2)])
+                        .border(p.hair, p.k.c.border_muted)
                         .center()
-                        .child(icon(Icon::Info, pal.text_3, 24.0))
-                        .child(
-                            text(t(lang, "detail.select_hint").to_string())
-                                .font(TextStyle::new(12.0, 450.0))
-                                .color(pal.text_2)
-                                .wrap(),
-                        ),
+                        .child(rune::icon(ic::FOLDER, 18.0).color(p.muted())),
+                )
+                .child(
+                    text(t(lang, "detail.select_hint"))
+                        .font(TextStyle::new(13.0, 440.0).lh(20.0))
+                        .color(p.muted())
+                        .max_w(240.0)
+                        .wrap()
+                        .align(Align::Center),
                 ),
         );
     }
@@ -1196,44 +1360,40 @@ fn detail_pane(s: &State, pal: &Palette, lang: Lang) -> El {
 
 // ---------------------------------------------------------------------- status bar
 
-fn status_bar(s: &State, vis: &[&Project], pal: &Palette, lang: Lang, auth_issue: bool) -> El {
+fn status_bar(s: &State, vis: &[&Project], p: Paint, lang: Lang, auth_issue: bool) -> El {
     let (left_text, left_color) = if let Some(op) = s.op_text(lang) {
-        (op, pal.accent_text)
+        (op, p.accent())
     } else {
         let color = if auth_issue {
-            pal.danger_text
+            p.danger()
         } else if s.lists_offline {
-            pal.warning_text
+            p.warning()
         } else {
-            pal.text_2
+            p.faint()
         };
         (s.status_text(lang).unwrap_or_default(), color)
     };
 
-    col()
+    row()
+        .key("status-bar")
         .w_full()
-        .child(el().w_full().h(1.0).fill(pal.border))
+        .shrink()
+        .h(28.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
         .child(
-            row()
-                .key("status-bar")
-                .w_full()
-                .h(28.0)
-                .px(14.0)
-                .gap(8.0)
-                .center_y()
-                .fill(pal.bg_soft)
-                .child(
-                    text(left_text)
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(left_color)
-                        .shrink()
-                        .truncate(),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    text(format!("{} / {}", vis.len(), s.tab_count(s.tab)))
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(pal.text_3),
-                ),
+            text(left_text)
+                .font(META)
+                .color(left_color)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            text(format!("{} / {}", vis.len(), s.tab_count(s.tab)))
+                .font(p.tabular(META))
+                .color(p.faint())
+                .shrink(),
         )
 }

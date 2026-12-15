@@ -1,12 +1,12 @@
-//! Reusable Rune widgets shared by the ScratchUploder screens: buttons, badges,
-//! progress bars, styled inputs and segmented options.
+//! Shared Rune widgets for ScratchUploder, themed with the Hex / OpenCode kit tokens.
 
-use rune::{Color, Cursor, El, TextStyle, el, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant};
 
-use crate::icons::Icon;
-use crate::theme::Palette;
+use crate::app::State;
+use crate::theme::{Paint, SECTION, Tone, tone_colors};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ButtonKind {
     Primary,
     Secondary,
@@ -15,192 +15,235 @@ pub enum ButtonKind {
     DangerGhost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BadgeKind {
-    Neutral,
-    Accent,
-    Success,
-    Danger,
-    Warning,
-    Info,
-}
-
-struct ButtonStyle {
-    fill: Color,
-    hover: Color,
-    press: Color,
-    ink: Color,
-    border: Option<Color>,
-}
-
-fn button_style(kind: ButtonKind, pal: &Palette) -> ButtonStyle {
-    match kind {
-        ButtonKind::Primary => ButtonStyle {
-            fill: pal.primary,
-            hover: pal.primary_hover,
-            press: pal.primary_press,
-            ink: pal.on_primary,
-            border: None,
-        },
-        ButtonKind::Secondary => ButtonStyle {
-            fill: pal.surface,
-            hover: pal.surface_2,
-            press: pal.surface_3,
-            ink: pal.text,
-            border: Some(pal.border),
-        },
-        ButtonKind::Ghost => ButtonStyle {
-            fill: Color::TRANSPARENT,
-            hover: pal.surface_2,
-            press: pal.surface_3,
-            ink: pal.text_2,
-            border: None,
-        },
-        ButtonKind::Danger => ButtonStyle {
-            fill: pal.danger,
-            hover: pal.danger_hover,
-            press: pal.danger_hover,
-            ink: Color::WHITE,
-            border: None,
-        },
-        ButtonKind::DangerGhost => ButtonStyle {
-            fill: Color::TRANSPARENT,
-            hover: pal.danger_soft,
-            press: pal.danger_soft,
-            ink: pal.danger_text,
-            border: None,
-        },
-    }
-}
-
-fn build_button(label: String, kind: ButtonKind, leading: Option<Icon>, pal: &Palette) -> El {
-    let st = button_style(kind, pal);
-    let mut btn = el()
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(12.0)
-        .gap(6.0)
-        .center()
-        .radius(8.0)
-        .fill(st.fill);
-    if let Some(border) = st.border {
-        btn = btn.border(1.0, border);
-    }
-    btn = btn.hover_fill(st.hover).press_fill(st.press);
-    if let Some(glyph) = leading {
-        btn = btn.child(crate::icons::icon(glyph, st.ink, 15.0));
-    }
-    btn.child(text(label).font(TextStyle::new(12.5, 600.0)).color(st.ink))
-}
-
-pub fn button(label: impl Into<String>, kind: ButtonKind, pal: &Palette) -> El {
-    build_button(label.into(), kind, None, pal)
-}
-
-pub fn button_with_icon(
+/// Build a push button at Hex's size, or a quiet ghost-danger action when the kit has no
+/// matching variant.
+pub fn button(
+    p: Paint,
+    key: &str,
     label: impl Into<String>,
     kind: ButtonKind,
-    icon: Icon,
-    pal: &Palette,
+    icon: Option<&'static rune::Icon>,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    build_button(label.into(), kind, Some(icon), pal)
+    button_enabled(p, key, label, kind, icon, true, press)
 }
 
-pub fn icon_button(icon: Icon, label: &str, pal: &Palette) -> El {
-    el().role("button")
-        .label(label)
-        .help(label)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .size(34.0, 34.0)
-        .center()
-        .radius(8.0)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(pal.surface_2)
-        .press_fill(pal.surface_3)
-        .child(crate::icons::icon(icon, pal.text_2, 17.0))
-}
-
-pub fn badge(label: impl Into<String>, kind: BadgeKind, pal: &Palette) -> El {
+/// A [`button`] that keeps its place but is inert while `enabled` is false.
+pub fn button_enabled(
+    p: Paint,
+    key: &str,
+    label: impl Into<String>,
+    kind: ButtonKind,
+    icon: Option<&'static rune::Icon>,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     let label: String = label.into();
-    let (fill, ink) = match kind {
-        BadgeKind::Neutral => (pal.surface_2, pal.text_2),
-        BadgeKind::Accent => (pal.accent_soft, pal.accent_text),
-        BadgeKind::Success => (pal.success_soft, pal.success_text),
-        BadgeKind::Danger => (pal.danger_soft, pal.danger_text),
-        BadgeKind::Warning => (pal.warning_soft, pal.warning_text),
-        BadgeKind::Info => (pal.info_soft, pal.info_text),
-    };
-    row()
-        .h(20.0)
-        .px(7.0)
-        .center()
-        .radius(6.0)
-        .gap(4.0)
-        .fill(fill)
-        .child(text(label).font(TextStyle::new(10.5, 600.0)).color(ink))
-}
-
-pub fn progress_bar(ratio: f32, pal: &Palette) -> El {
-    let r = if ratio.is_finite() {
-        ratio.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut bar = row().w_full().h(5.0).radius(2.5).fill(pal.surface_3);
-    if r > 0.0 {
-        bar = bar.child(el().h_full().radius(2.5).fill(pal.accent).grow(r));
+    if kind == ButtonKind::DangerGhost {
+        return danger_ghost_button(p, key, label, icon, enabled, press);
     }
-    if r < 1.0 {
-        let filler = if r > 0.0 { 1.0 - r } else { 1.0 };
-        bar = bar.child(el().h_full().grow(filler));
+    let variant = match kind {
+        ButtonKind::Primary => ButtonVariant::Contrast,
+        ButtonKind::Secondary => ButtonVariant::Neutral,
+        ButtonKind::Ghost => ButtonVariant::Ghost,
+        ButtonKind::Danger => ButtonVariant::Danger,
+        ButtonKind::DangerGhost => unreachable!(),
+    };
+    let mut button = Button::new(label).variant(variant).disabled(!enabled);
+    if let Some(glyph) = icon {
+        button = button.icon(glyph);
     }
-    bar
-}
-
-pub fn style_input(el: El, pal: &Palette) -> El {
-    el.w_full()
-        .h(38.0)
-        .px(10.0)
-        .radius(9.0)
-        .fill(pal.surface)
-        .border(1.0, pal.border)
-        .focus_border(pal.accent)
-        .color(pal.text)
-}
-
-pub fn segmented_option(label: impl Into<String>, active: bool, pal: &Palette) -> El {
-    let label: String = label.into();
-    el().role("button")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(30.0)
+    button
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .control_size(ControlSize::Large)
+        .build(p.k)
         .px(11.0)
+        .radius(p.k.radius.md)
+        .key(key)
+}
+
+fn danger_ghost_button(
+    p: Paint,
+    key: &str,
+    label: String,
+    icon: Option<&'static rune::Icon>,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let k = p.k;
+    let c = &k.c;
+    let ink = c.danger.fg;
+    let mut e = row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .focus_ring(2.0, 0.0, c.border_focus)
+        .press_on_return()
+        .h(28.0)
+        .px(11.0)
+        .gap(6.0)
         .center()
-        .radius(7.0)
-        .fill(if active {
-            pal.surface
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            if active { 1.0 } else { 0.0 },
-            if active {
-                pal.border
-            } else {
-                Color::TRANSPARENT
-            },
-        )
-        .hover_fill(if active { pal.surface } else { pal.surface_2 })
+        .radius(k.radius.md)
+        .fill(Color::TRANSPARENT);
+    if enabled {
+        e = e
+            .cursor(Cursor::Pointer)
+            .hover(c.danger.bg)
+            .press(c.danger.border)
+            .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx));
+    } else {
+        e = e.opacity(0.5);
+    }
+    if let Some(glyph) = icon {
+        e = e.child(rune::icon(glyph, 16.0).color(ink).a11y_hidden());
+    }
+    e.child(
+        text(label)
+            .key("label")
+            .font(k.ty.ui_medium)
+            .color(ink)
+            .a11y_hidden(),
+    )
+}
+
+/// A quiet small ghost text action.
+pub fn quiet_button(
+    p: Paint,
+    key: &str,
+    label: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .build(p.k)
+        .key(key)
+}
+
+/// A compact neutral (outlined) icon-only button.
+pub fn icon_button(
+    p: Paint,
+    key: &str,
+    icon: &'static rune::Icon,
+    label: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    IconButton::new(icon)
+        .variant(IconButtonVariant::Neutral)
+        .control_size(ControlSize::Large)
+        .label(label)
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .build(p.k)
+        .key(key)
+}
+
+/// A quiet icon-only action (transparent until hovered).
+pub fn icon_button_ghost(
+    p: Paint,
+    key: &str,
+    icon: &'static rune::Icon,
+    label: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    IconButton::new(icon)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .label(label)
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .build(p.k)
+        .key(key)
+}
+
+/// A small tinted status label, never pressable.
+pub fn tone_tag(p: Paint, key: &str, label: impl Into<String>, tone: Tone) -> El {
+    let label: String = label.into();
+    let (fill, border, ink) = tone_colors(p, tone);
+    row()
+        .key(key)
+        .role("status")
+        .label(label.clone())
+        .h(18.0)
+        .px(6.0)
+        .gap(4.0)
+        .center()
+        .radius(p.k.radius.xs)
+        .fill(fill)
+        .border(0.5, border)
         .child(
             text(label)
-                .font(TextStyle::new(12.0, 600.0))
-                .color(if active { pal.text } else { pal.text_2 }),
+                .key("label")
+                .font(p.k.ty.small_medium.lh(12.0))
+                .color(ink),
         )
+}
+
+/// A square checkbox using the kit's checkbox look; supports checked and mixed states,
+/// keyboard focus, Space and Return activation.
+pub fn checkbox(
+    p: Paint,
+    key: &str,
+    checked: bool,
+    mixed: bool,
+    label: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    Checkbox::new(checked)
+        .label(label)
+        .hide_label()
+        .indeterminate(mixed)
+        .on_toggle_tx(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .build(p.k)
+        .key(key)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+}
+
+/// Style a Rune text input as a compact Hex field.
+pub fn field(el: El, p: Paint) -> El {
+    el.w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(p.k.radius.md)
+        .fill(p.k.c.layer_02)
+        .border(p.hair, p.k.c.border_muted)
+        .focus_border(p.k.c.border_focus)
+        .color(p.k.c.text_base)
+}
+
+/// A hairline divider in the muted border tone.
+pub fn hairline(p: Paint, key: &str) -> El {
+    el().key(key)
+        .h(p.hair)
+        .fill(p.k.c.border_muted)
+        .a11y_hidden()
+}
+
+/// A raised rounded content panel: hairline border, surface fill and the theme's raised
+/// elevation shadows.
+pub fn panel(p: Paint, key: &str, child: El) -> El {
+    let k = p.k;
+    let mut surface = col()
+        .key(key)
+        .radius(k.radius.xl)
+        .fill(k.c.surface_base)
+        .border(p.hair, k.c.border_muted)
+        .padding(p.hair)
+        .child(child);
+    for shadow in &k.elevation.raised {
+        surface = surface.box_shadow(*shadow);
+    }
+    surface
+}
+
+/// A small section/group label.
+pub fn section_label(p: Paint, key: &str, title: impl Into<String>) -> El {
+    let title: String = title.into();
+    text(title)
+        .key(key)
+        .role("heading")
+        .level(2)
+        .font(SECTION)
+        .color(p.muted())
 }

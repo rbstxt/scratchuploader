@@ -39,6 +39,15 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace --no-fail-fast
 
+      - name: Upload resolved Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: ignore
+          retention-days: 3
+
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -97,7 +106,7 @@ jobs:
             echo "Rendering $scene (light)"
             ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene.png" --theme light --scale 2 --settle
           done
-          dark_scenes=(login explorer selected upload upload-done accounts)
+          dark_scenes=(login explorer selected upload upload-uploading upload-done accounts toast)
           for scene in "${dark_scenes[@]}"; do
             echo "Rendering $scene-dark"
             ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene-dark.png" --theme dark --scale 2 --settle

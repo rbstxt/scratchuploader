@@ -1,104 +1,102 @@
-//! Small stroke icons drawn as vectors (no icon font, no missing-glyph boxes).
+//! ScratchUploder's icon set: OpenCode's vector catalog plus a few custom 16 pt glyphs, and the
+//! monochrome gradient brand mark.
 
-use rune::{Color, El, LineCap, Shape, canvas};
+use rune::{El, Icon, el};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Search,
-    Refresh,
-    Upload,
-    Download,
-    Archive,
-    Trash,
-    Restore,
-    External,
-    Globe,
-    Lock,
-    History,
-    Sliders,
-    User,
-    Plus,
-    Close,
-    Check,
-    ChevronDown,
-    ChevronRight,
-    Folder,
-    Info,
-    Warning,
-    Eye,
-    Heart,
-    Remix,
-    Pencil,
-    Sort,
-    Dot,
-}
+use crate::theme::Paint;
 
-fn path(icon: Icon) -> &'static str {
-    match icon {
-        Icon::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M20 20l-4.2-4.2",
-        Icon::Refresh => "M20 11a8 8 0 0 0-14.6-4.2M4 4v4h4M4 13a8 8 0 0 0 14.6 4.2M20 20v-4h-4",
-        Icon::Upload => "M12 16V4M7 9l5-5 5 5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2",
-        Icon::Download => "M12 4v12M7 11l5 5 5-5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2",
-        Icon::Archive => "M4 5h16v4H4zM6 9v9a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9M10 13h4",
-        Icon::Trash => {
-            "M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M10 11v5M14 11v5"
-        }
-        Icon::Restore => "M4 4v5h5M4.6 9A8 8 0 1 1 5 15.2",
-        Icon::External => {
-            "M8 16 16 8M9 8h7v7M6 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"
-        }
-        Icon::Globe => {
-            "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18ZM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9Z"
-        }
-        Icon::Lock => {
-            "M7 11V8a5 5 0 0 1 10 0v3M6 11h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z"
-        }
-        Icon::History => "M12 7v5l3 2M4 4v5h5M4.7 9A8 8 0 1 1 5 15.3",
-        Icon::Sliders => "M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6",
-        Icon::User => "M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8ZM5 20a7 7 0 0 1 14 0",
-        Icon::Plus => "M12 5v14M5 12h14",
-        Icon::Close => "M6 6l12 12M18 6 6 18",
-        Icon::Check => "M5 12.5l4.5 4.5L19 7",
-        Icon::ChevronDown => "M6 9l6 6 6-6",
-        Icon::ChevronRight => "M9 6l6 6-6 6",
-        Icon::Folder => {
-            "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-        }
-        Icon::Info => "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18ZM12 11v5M12 8h.01",
-        Icon::Warning => "M12 4 2.5 20h19L12 4ZM12 10v4M12 17h.01",
-        Icon::Eye => {
-            "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12ZM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6Z"
-        }
-        Icon::Heart => "M12 20s-7-4.5-7-9.5A4 4 0 0 1 12 7a4 4 0 0 1 7 3.5C19 15.5 12 20 12 20Z",
-        Icon::Remix => "M4 7h4l8 10h4M16 3l4 4-4 4M4 17h4l2-2.5M16 13l4 4-4 4",
-        Icon::Pencil => "M4 20h4L19 9l-4-4L4 16v4ZM13.5 6.5l4 4",
-        Icon::Sort => "M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3",
-        Icon::Dot => "M12 12h.01",
-    }
-}
+pub static SEARCH: &Icon = &rune_theme_opencode::icons::MAGNIFYING_GLASS;
+pub static REFRESH: &Icon = &rune_theme_opencode::icons::REFRESH;
+pub static DOWNLOAD: &Icon = &rune_theme_opencode::icons::DOWNLOAD;
+pub static ARCHIVE: &Icon = &rune_theme_opencode::icons::ARCHIVE;
+pub static TRASH: &Icon = &rune_theme_opencode::icons::TRASH;
+pub static RESTORE: &Icon = &rune_theme_opencode::icons::RESET;
+pub static EXTERNAL: &Icon = &rune_theme_opencode::icons::ARROW_UP_RIGHT;
+pub static GLOBE: &Icon = &rune_theme_opencode::icons::GLOBE;
+pub static LOCK: &Icon = &rune_theme_opencode::icons::LOCK;
+pub static SETTINGS: &Icon = &rune_theme_opencode::icons::SETTINGS_GEAR;
+pub static PLUS: &Icon = &rune_theme_opencode::icons::PLUS;
+pub static CLOSE: &Icon = &rune_theme_opencode::icons::CLOSE;
+pub static CHECK: &Icon = &rune_theme_opencode::icons::CHECK;
+pub static CHEVRON_DOWN: &Icon = &rune_theme_opencode::icons::CHEVRON_DOWN;
+pub static CHEVRON_RIGHT: &Icon = &rune_theme_opencode::icons::CHEVRON_RIGHT;
+pub static FOLDER: &Icon = &rune_theme_opencode::icons::FOLDER;
+pub static INFO: &Icon = &rune_theme_opencode::icons::INFO;
+pub static WARNING: &Icon = &rune_theme_opencode::icons::WARNING;
+pub static EYE: &Icon = &rune_theme_opencode::icons::EYE;
+pub static PENCIL: &Icon = &rune_theme_opencode::icons::EDIT;
+pub static MORE: &Icon = &rune_theme_opencode::icons::OUTLINE_DOTS;
 
-pub fn icon(icon: Icon, color: Color, size: f32) -> El {
-    let shape =
-        Shape::new()
-            .view_box(24.0, 24.0)
-            .stroke_svg(path(icon), 1.9, LineCap::Round, color);
-    canvas(shape).size(size, size).shrink()
-}
+static UPLOAD_GLYPH: Icon = Icon {
+    name: "su-upload",
+    view: 16.0,
+    body: r#"<path d="M8 10.5V2.5M4.75 5.75L8 2.5L11.25 5.75M2.5 10.5V12.5C2.5 13.0523 2.94772 13.5 3.5 13.5H12.5C13.0523 13.5 13.5 13.0523 13.5 12.5V10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static UPLOAD: &Icon = &UPLOAD_GLYPH;
 
-/// Filled rounded brand mark (app icon).
-pub fn brand_mark(size: f32, dark: bool) -> El {
-    let bg = if dark { "#FF8A3D" } else { "#F26A1B" };
-    let fg = "#FFFFFF";
-    let bg_c = rune::color::hex(bg).unwrap();
-    let fg_c = rune::color::hex(fg).unwrap();
-    let inner = size * 0.52;
-    rune::el()
-        .size(size, size)
-        .radius(size * 0.28)
-        .linear_gradient(
-            2.2,
-            [(0.0, bg_c.brightness(1.08)), (1.0, bg_c.brightness(0.9))],
-        )
+static HISTORY_GLYPH: Icon = Icon {
+    name: "su-history",
+    view: 16.0,
+    body: r#"<path d="M2.5 8A5.5 5.5 0 1 0 4.11 4.11L2.5 5.5M2.5 2.75V5.5H5.25M8 5.25V8.25L10.25 9.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static HISTORY: &Icon = &HISTORY_GLYPH;
+
+static USER_GLYPH: Icon = Icon {
+    name: "su-user",
+    view: 16.0,
+    body: r#"<path d="M8 7.5A2.75 2.75 0 1 0 8 2A2.75 2.75 0 0 0 8 7.5ZM2.75 13.75C2.75 11.1 5.1 9.5 8 9.5C10.9 9.5 13.25 11.1 13.25 13.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static USER: &Icon = &USER_GLYPH;
+
+static HEART_GLYPH: Icon = Icon {
+    name: "su-heart",
+    view: 16.0,
+    body: r#"<path d="M8 13.5C8 13.5 2.25 10.1 2.25 6.35C2.25 4.45 3.7 3 5.5 3C6.55 3 7.45 3.5 8 4.25C8.55 3.5 9.45 3 10.5 3C12.3 3 13.75 4.45 13.75 6.35C13.75 10.1 8 13.5 8 13.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static HEART: &Icon = &HEART_GLYPH;
+
+static REMIX_GLYPH: Icon = Icon {
+    name: "su-remix",
+    view: 16.0,
+    body: r#"<path d="M2 4.5H5L11 11.5H14M11 9.5L14 11.5L11 13.5M2 11.5H5L11 4.5H14M11 2.5L14 4.5L11 6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static REMIX: &Icon = &REMIX_GLYPH;
+
+static SORT_GLYPH: Icon = Icon {
+    name: "su-sort",
+    view: 16.0,
+    body: r#"<path d="M5 13V3M2.5 5.5L5 3L7.5 5.5M11 3V13M8.5 10.5L11 13L13.5 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static SORT: &Icon = &SORT_GLYPH;
+
+static LOGOUT_GLYPH: Icon = Icon {
+    name: "su-logout",
+    view: 16.0,
+    body: r#"<path d="M6 2.5H3.5C2.94772 2.5 2.5 2.94772 2.5 3.5V12.5C2.5 13.0523 2.94772 13.5 3.5 13.5H6M10 11L13.5 8L10 5M6.5 8H13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static LOGOUT: &Icon = &LOGOUT_GLYPH;
+
+/// The ScratchUploder brand mark: a rounded monochrome gradient tile with an upload glyph.
+/// Dark uses a silver gradient with a deep-ink glyph; light uses an ink gradient with a
+/// surface-coloured glyph.
+pub fn brand_mark(size: f32, p: Paint) -> El {
+    let c = &p.k.c;
+    let (top, bottom) = (c.text_base, c.text_muted);
+    let glyph = if p.dark { c.bg_base } else { c.surface_base };
+    let extent = if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        24.0
+    };
+    el().size(extent, extent)
+        .radius((extent * 0.26).round())
+        .fill(top)
+        .linear_gradient(0.9, [(0.0, top), (1.0, bottom)])
         .center()
-        .child(icon(Icon::Upload, fg_c, inner))
+        .child(
+            rune::icon(UPLOAD, (extent * 0.52).round())
+                .color(glyph)
+                .a11y_hidden(),
+        )
+        .a11y_hidden()
 }

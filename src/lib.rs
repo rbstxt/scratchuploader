@@ -12,6 +12,13 @@ pub mod view;
 
 use rune::{App, AppSpec};
 
+static APP_FONTS: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/InterVariable.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/NotoSansJP-VariableFont_wght.ttf"),
+];
+
 /// Build the Rune application and run it.
 pub fn start() {
     #[cfg(target_os = "macos")]
@@ -20,10 +27,9 @@ pub fn start() {
     let spec = AppSpec::<app::State> {
         scenes: app::SCENES,
         poll: Some(app::poll),
-        fonts: &[include_bytes!(
-            "../assets/fonts/NotoSansJP-VariableFont_wght.ttf"
-        )],
-        families: ("Noto Sans JP", "ui-monospace"),
+        fonts: &APP_FONTS,
+        families: ("Inter, Noto Sans JP", "IBM Plex Mono"),
+        min_size: Some((980.0, 640.0)),
         ..AppSpec::new(
             "ScratchUploder",
             (1180.0, 760.0),
@@ -31,7 +37,9 @@ pub fn start() {
             view::view,
         )
     };
-    let app = App::new(spec);
+    let app = App::new(spec)
+        .script_fallback(*b"Hani", "Noto Sans JP")
+        .script_fallback(*b"Hrkt", "Noto Sans JP");
     let handle = app.handle();
     let init_handle = handle.clone();
     let ready_handle = handle;
