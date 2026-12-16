@@ -11,8 +11,10 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use scapi::ProjectFormat;
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -50,6 +52,7 @@ pub struct ExportItem {
     pub title: String,
     pub shared: bool,
     pub trashed: bool,
+    pub format: ProjectFormat,
     pub bytes: Vec<u8>,
 }
 
@@ -118,8 +121,30 @@ pub fn sanitize_title(title: &str) -> String {
 }
 
 /// `<id>_<sanitized title>.sb3`, the file name used inside exports and for single downloads.
-pub fn export_file_name(id: u64, title: &str) -> String {
-    format!("{id}_{}.sb3", sanitize_title(title))
+pub fn export_file_name(id: u64, title: &str, format: ProjectFormat) -> String {
+    format!("{id}_{}.{}", sanitize_title(title), format.extension())
+}
+
+/// Where a project picked to be saved at `path` really goes. Only the download tells which
+/// Scratch version a project is from, and Scratch goes by the extension, so a `.sb3` name
+/// changes for an older one, to a name that isn't taken.
+pub fn path_for_format(path: &Path, format: ProjectFormat) -> PathBuf {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == format.extension() || !matches!(ext.as_str(), "sb" | "sb2" | "sb3") {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    (1u32..)
+        .map(|n| match n {
+            1 => format!("{stem}.{}", format.extension()),
+            n => format!("{stem} {n}.{}", format.extension()),
+        })
+        .map(|name| path.with_file_name(name))
+        .find(|candidate| !candidate.exists())
+        .expect("some number is free")
 }
 
 fn zip_options() -> SimpleFileOptions {
@@ -138,13 +163,14 @@ pub fn build_export_zip(
     let mut meta_projects = Vec::with_capacity(items.len());
     let mut used: HashMap<String, usize> = HashMap::new();
     for item in items {
-        let base = export_file_name(item.id, &item.title);
+        let base = export_file_name(item.id, &item.title, item.format);
         let count = used.entry(base.clone()).or_insert(0);
         let file = if *count == 0 {
             base
         } else {
-            let stem = base.trim_end_matches(".sb3");
-            format!("{stem}_{}.sb3", *count + 1)
+            let ext = item.format.extension();
+            let stem = base.trim_end_matches(ext).trim_end_matches('.');
+            format!("{stem}_{}.{ext}", *count + 1)
         };
         *count += 1;
         writer
@@ -220,10 +246,10 @@ fn is_ignored_entry(name: &str) -> bool {
 fn file_stem_lossy(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let lower = base.to_lowercase();
-    let stem = if lower.ends_with(".sb3") {
+    let stem = if lower.ends_with(".sb3") || lower.ends_with(".sb2") || lower.ends_with(".zip") {
         &base[..base.len() - 4]
-    } else if lower.ends_with(".zip") {
-        &base[..base.len() - 4]
+    } else if lower.ends_with(".sb") {
+        &base[..base.len() - 3]
     } else {
         base
     };
@@ -289,7 +315,7 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
         }
     }
     let mut out = Vec::new();
-    let mut saw_sb3 = false;
+    let mut saw_project = false;
     for i in 0..archive.len() {
         if out.len() >= MAX_IMPORT_CANDIDATES {
             break;
@@ -300,8 +326,21 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
                 Err(_) => continue,
             };
             let name = entry.name().to_string();
-            if is_ignored_entry(&name) || extension_of(&name) != "sb3" {
+            if is_ignored_entry(&name) {
                 continue;
+            }
+            match extension_of(&name).as_str() {
+                "sb3" => {}
+                "sb" | "sb2" => {
+                    saw_project = true;
+                    out.push(RawCandidate::invalid(
+                        &name,
+                        &file_stem_lossy(&name),
+                        "アップロードできるのは Scratch 3.0 の .sb3 だけです / only Scratch 3.0 .sb3 files can be uploaded",
+                    ));
+                    continue;
+                }
+                _ => continue,
             }
             if entry.size() as usize > MAX_SB3_BYTES {
                 (
@@ -326,7 +365,7 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
                 }
             }
         };
-        saw_sb3 = true;
+        saw_project = true;
         let base = name.rsplit('/').next().unwrap_or(&name);
         let meta_hit = meta_by_file.get(&name).or_else(|| meta_by_file.get(base));
         let fallback_title = file_stem_lossy(base);
@@ -354,7 +393,7 @@ fn parse_import_zip(file_name: &str, bytes: &[u8]) -> Vec<RawCandidate> {
             Err(err) => out.push(RawCandidate::invalid(&name, &title, err)),
         }
     }
-    if !saw_sb3 && file_name.to_lowercase().ends_with(".zip") {
+    if !saw_project && file_name.to_lowercase().ends_with(".zip") {
         out.push(RawCandidate::invalid(
             file_name,
             &file_stem_lossy(file_name),

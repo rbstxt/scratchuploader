@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rune::{
     AppHandle, ColorScheme, FileDialogOptions, Key, KeyEvent, Pixels, SecretInput, TextEdit, Tx,
 };
-use scapi::MetadataPatch;
+use scapi::{MetadataPatch, ProjectFormat};
 
 use crate::archive::{self, RawCandidate};
 use crate::backend::{
@@ -18,7 +18,7 @@ use crate::i18n::{t, tf};
 use crate::model::{
     AccountIndex, AccountMeta, AuthKind, BulkAction, CacheFile, HistoryEntry, HistoryFile, Lang,
     PROJECT_KINDS, Project, ProjectKind, SORT_KEYS, Settings, SortKey, ThemePref, ViewMode,
-    format_iso_short, visible_projects,
+    format_iso_short, parse_project_refs, visible_projects,
 };
 use crate::store;
 
@@ -54,6 +54,7 @@ pub enum Modal {
     Confirm(ConfirmState),
     Upload(UploadState),
     Edit(EditState),
+    FromUrl(FromUrlState),
 }
 
 pub struct ConfirmState {
@@ -115,6 +116,28 @@ pub struct EditState {
     pub error: Option<String>,
     /// The last look before the new title is sent to Scratch.
     pub confirming: bool,
+}
+
+/// Saving projects by link or id, including other people's shared projects.
+pub struct FromUrlState {
+    pub input: TextEdit,
+    /// The ids being looked up, in the order they were entered.
+    pub ids: Vec<u64>,
+    pub request: u64,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl FromUrlState {
+    pub fn new(text: &str) -> Self {
+        Self {
+            input: TextEdit::new(text.to_string()),
+            ids: Vec::new(),
+            request: 0,
+            busy: false,
+            error: None,
+        }
+    }
 }
 
 pub enum OpProgress {
@@ -268,6 +291,7 @@ pub struct State {
     pub toast_deadline: Option<Instant>,
     pub drop_hover: bool,
     pub upload_request_seq: u64,
+    pub find_request_seq: u64,
     pub pending_upload_request: Option<u64>,
     pub remove_pending: Option<String>,
     pub edit_pending_title: Option<(u64, String)>,
@@ -342,6 +366,7 @@ impl State {
             toast_deadline: None,
             drop_hover: false,
             upload_request_seq: 0,
+            find_request_seq: 0,
             pending_upload_request: None,
             remove_pending: None,
             edit_pending_title: None,
@@ -1358,6 +1383,10 @@ impl State {
         if projects.is_empty() {
             return;
         }
+        self.pick_export_path(username, projects, tx);
+    }
+
+    fn pick_export_path(&mut self, username: String, projects: Vec<Project>, tx: &mut Tx) {
         let default_name = format!(
             "scratchuploader-{}-{}.zip",
             store::user_key(&username),
@@ -1412,7 +1441,12 @@ impl State {
             self.push_toast(msg, ToastKind::Error, tx);
             return;
         }
-        let default_name = archive::export_file_name(id, &project.title);
+        self.pick_download_path(project, tx);
+    }
+
+    fn pick_download_path(&mut self, project: Project, tx: &mut Tx) {
+        let default_name =
+            archive::export_file_name(project.id, &project.title, ProjectFormat::Sb3);
         let options = FileDialogOptions {
             title: t(self.lang, "detail.download").to_string(),
             file_name: Some(default_name),
@@ -1447,6 +1481,84 @@ impl State {
             JobPayload::Single { project, path },
             tx,
         );
+    }
+
+    // ------------------------------------------------------------------ save by link or id
+
+    pub fn open_from_url(&mut self, tx: &mut Tx) {
+        self.modal = Some(Modal::FromUrl(FromUrlState::new("")));
+        tx.instant();
+    }
+
+    /// Looks up what was entered, then asks where to save it.
+    pub fn from_url_submit(&mut self, tx: &mut Tx) {
+        let lang = self.lang;
+        let session = self.active_session();
+        let Some(Modal::FromUrl(form)) = &mut self.modal else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        form.error = None;
+        let ids = match parse_project_refs(&form.input.text) {
+            Ok(ids) if ids.is_empty() => {
+                form.error = Some(t(lang, "from_url.empty").to_string());
+                Vec::new()
+            }
+            Ok(ids) => ids,
+            Err(text) => {
+                form.error = Some(tf(lang, "from_url.invalid", &[("text", text.as_str())]));
+                Vec::new()
+            }
+        };
+        if session.is_none() && form.error.is_none() {
+            form.error = Some(t(lang, "error.auth_expired").to_string());
+        }
+        let (Some(session), false) = (session, ids.is_empty()) else {
+            tx.instant();
+            return;
+        };
+        self.find_request_seq += 1;
+        form.request = self.find_request_seq;
+        form.ids = ids.clone();
+        form.busy = true;
+        // The account's own unshared projects can't be looked up, but they are in the lists.
+        let unknown: Vec<u64> = ids
+            .into_iter()
+            .filter(|id| !self.project_exists(*id))
+            .collect();
+        let request = self.find_request_seq;
+        if unknown.is_empty() {
+            self.save_found_projects(request, Vec::new(), tx);
+        } else {
+            self.backend.spawn_find_projects(request, session, unknown);
+        }
+        tx.instant();
+    }
+
+    fn save_found_projects(&mut self, request: u64, found: Vec<Project>, tx: &mut Tx) {
+        let ids = match &self.modal {
+            Some(Modal::FromUrl(form)) if form.request == request => form.ids.clone(),
+            _ => return,
+        };
+        let mut projects: Vec<Project> = ids
+            .iter()
+            .filter_map(|id| {
+                self.find_project(*id)
+                    .or_else(|| found.iter().find(|p| p.id == *id))
+                    .cloned()
+            })
+            .collect();
+        self.modal = None;
+        tx.instant();
+        if projects.len() > 1 {
+            if let Some(username) = self.active_username() {
+                self.pick_export_path(username, projects, tx);
+            }
+        } else if let Some(project) = projects.pop() {
+            self.pick_download_path(project, tx);
+        }
     }
 
     // ------------------------------------------------------------------ download / upload queue
@@ -1537,6 +1649,15 @@ impl State {
                 }
             }
         }
+    }
+
+    fn missing_assets_message(&self, missing: usize, path: &str) -> String {
+        let n = missing.to_string();
+        tf(
+            self.lang,
+            "export.missing_assets",
+            &[("n", n.as_str()), ("path", path)],
+        )
     }
 
     fn finish_job(&mut self, id: JobId, status: JobStatus, summary: String) {
@@ -2084,10 +2205,17 @@ impl State {
                 path,
                 ok: _,
                 failed,
+                missing,
                 history,
             } => {
                 self.history = history;
-                let (msg, kind, status) = if failed.is_empty() {
+                let (msg, kind, status) = if failed.is_empty() && missing > 0 {
+                    (
+                        self.missing_assets_message(missing, &path),
+                        ToastKind::Info,
+                        JobStatus::Partial,
+                    )
+                } else if failed.is_empty() {
                     (
                         tf(self.lang, "export.done", &[("path", path.as_str())]),
                         ToastKind::Success,
@@ -2118,20 +2246,60 @@ impl State {
             AppEvent::SingleDownloadFinished {
                 job,
                 path,
-                ok,
-                error,
+                result,
                 history,
             } => {
                 self.history = history;
-                if ok {
-                    let msg = tf(self.lang, "export.single_done", &[("path", path.as_str())]);
-                    self.finish_job(job, JobStatus::Done, msg.clone());
-                    self.push_toast(msg, ToastKind::Success, tx);
+                let (msg, kind, status) = match result {
+                    Ok(0) => (
+                        tf(self.lang, "export.single_done", &[("path", path.as_str())]),
+                        ToastKind::Success,
+                        JobStatus::Done,
+                    ),
+                    Ok(missing) => (
+                        self.missing_assets_message(missing, &path),
+                        ToastKind::Info,
+                        JobStatus::Partial,
+                    ),
+                    Err(err) => (
+                        tf(self.lang, "export.single_failed", &[("err", err.as_str())]),
+                        ToastKind::Error,
+                        JobStatus::Failed,
+                    ),
+                };
+                self.finish_job(job, status, msg.clone());
+                self.push_toast(msg, kind, tx);
+            }
+
+            AppEvent::ProjectsFound {
+                request,
+                found,
+                not_found,
+                error,
+            } => {
+                let lang = self.lang;
+                let problem = if let Some(err) = error {
+                    Some(tf(lang, "from_url.failed", &[("err", err.as_str())]))
+                } else if not_found.is_empty() {
+                    None
                 } else {
-                    let err = error.unwrap_or_default();
-                    let msg = tf(self.lang, "export.single_failed", &[("err", err.as_str())]);
-                    self.finish_job(job, JobStatus::Failed, msg.clone());
-                    self.push_toast(msg, ToastKind::Error, tx);
+                    let ids: Vec<String> = not_found.iter().map(u64::to_string).collect();
+                    Some(tf(
+                        lang,
+                        "from_url.not_found",
+                        &[("ids", ids.join(", ").as_str())],
+                    ))
+                };
+                let Some(problem) = problem else {
+                    self.save_found_projects(request, found, tx);
+                    return;
+                };
+                if let Some(Modal::FromUrl(form)) = &mut self.modal {
+                    if form.request == request {
+                        form.busy = false;
+                        form.error = Some(problem);
+                        tx.instant();
+                    }
                 }
             }
 
@@ -3526,6 +3694,13 @@ fn scene_edit(s: &mut State) {
     }
 }
 
+fn scene_from_url(s: &mut State) {
+    seed_explorer(s);
+    s.modal = Some(Modal::FromUrl(FromUrlState::new(
+        "https://scratch.mit.edu/projects/1015038561/",
+    )));
+}
+
 fn scene_offline(s: &mut State) {
     seed_explorer(s);
     s.lists_offline = true;
@@ -3599,6 +3774,7 @@ pub const SCENES: &'static [(&'static str, fn(&mut State))] = &[
     ("history", scene_history),
     ("settings", scene_settings),
     ("edit", scene_edit),
+    ("from-url", scene_from_url),
     ("offline", scene_offline),
     ("empty", scene_empty),
     ("search-empty", scene_search_empty),

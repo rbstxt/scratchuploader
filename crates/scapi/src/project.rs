@@ -169,6 +169,37 @@ impl Project {
     }
 }
 
+impl Project {
+    /// Parses `api.scratch.mit.edu/projects/{id}`.
+    pub(crate) fn from_api(item: &Value) -> Result<Self> {
+        let id = item
+            .get("id")
+            .and_then(value_u64)
+            .ok_or_else(|| ScapiError::InvalidResponse("project is missing its id".into()))?;
+        let text = |at: &str| item.pointer(at).and_then(value_opt_string);
+        let count = |at: &str| item.pointer(at).and_then(value_u64).unwrap_or(0);
+        Ok(Self {
+            id,
+            title: text("/title").unwrap_or_default(),
+            description: text("/description").unwrap_or_default(),
+            instructions: text("/instructions").unwrap_or_default(),
+            public: item.get("public").and_then(value_bool).unwrap_or(false),
+            trashed: false,
+            thumbnail_url: text("/image")
+                .map(|s| normalize_thumbnail(&s))
+                .unwrap_or_default(),
+            created_at: text("/history/created"),
+            modified_at: text("/history/modified"),
+            shared_at: text("/history/shared"),
+            view_count: count("/stats/views"),
+            favorite_count: count("/stats/favorites"),
+            love_count: count("/stats/loves"),
+            remix_count: count("/stats/remixes"),
+            author: text("/author/username").unwrap_or_default(),
+        })
+    }
+}
+
 /// Partial project metadata update; unset fields are omitted when sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct MetadataPatch {

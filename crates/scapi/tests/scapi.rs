@@ -13,7 +13,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use scapi::session::decode_session_id;
 use scapi::{
-    CreateLimits, MetadataPatch, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints,
+    CreateLimits, MetadataPatch, ProjectFormat, ProjectKind, ScapiError, ScratchClient,
+    ScratchEndpoints,
 };
 
 fn endpoints_for(server: &MockServer) -> ScratchEndpoints {
@@ -530,8 +531,8 @@ async fn download_project_falls_back_to_project_token() {
     mount_asset_gets(&server).await;
 
     let client = ScratchClient::from_session(&test_session_id(), endpoints).unwrap();
-    let data = client.download_project(555).await.unwrap();
-    assert_is_demo_sb3(&data);
+    let project = client.download_project(555).await.unwrap();
+    assert_is_demo_sb3(&project.bytes);
 }
 
 #[tokio::test]
@@ -545,7 +546,7 @@ async fn download_project_assembles_sb3_from_project_json_and_assets() {
         .await;
     mount_asset_gets(&server).await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    assert_is_demo_sb3(&client.download_project(88).await.unwrap());
+    assert_is_demo_sb3(&client.download_project(88).await.unwrap().bytes);
 }
 
 #[tokio::test]
@@ -559,30 +560,152 @@ async fn download_project_passes_through_zip_payload() {
         .mount(&server)
         .await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    assert_eq!(client.download_project(89).await.unwrap(), sb3);
+    assert_eq!(client.download_project(89).await.unwrap().bytes, sb3);
+}
+
+async fn mount_project(server: &MockServer, id: u64, body: Vec<u8>) {
+    Mock::given(method("GET"))
+        .and(path(format!("/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(server)
+        .await;
+}
+
+fn asset_path(name: &str) -> String {
+    format!("/internalapi/asset/{name}/get/")
 }
 
 #[tokio::test]
-async fn download_project_rejects_scratch2_and_missing_asset() {
+async fn a_missing_asset_is_reported_but_an_outage_is_an_error() {
     let server = MockServer::start().await;
+    let json = serde_json::to_vec(&demo_project_json()).unwrap();
+    mount_project(&server, 91, json).await;
+    let (svg, wav) = (md5ext(SVG, "svg"), md5ext(WAV, "wav"));
+    // The WAV has no mock: the asset server answers 404.
     Mock::given(method("GET"))
-        .and(path("/90"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"objName": "Stage"})))
+        .and(path(asset_path(&svg)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(SVG))
+        .up_to_n_times(1)
         .mount(&server)
         .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_max_retries(0);
+    let project = client.download_project(91).await.unwrap();
+    assert_eq!(project.format, ProjectFormat::Sb3);
+    assert_eq!(project.missing, [wav]);
+
     Mock::given(method("GET"))
-        .and(path("/91"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
+        .and(path(asset_path(&svg)))
+        .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
-    // No asset mocks: the asset server answers 404.
-    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    assert!(matches!(
-        client.download_project(90).await,
-        Err(ScapiError::InvalidProject(_))
-    ));
     assert!(matches!(
         client.download_project(91).await,
+        Err(ScapiError::Http { status: 503, .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_zip_holding_only_project_json_gets_its_assets() {
+    let server = MockServer::start().await;
+    let json = serde_json::to_vec(&demo_project_json()).unwrap();
+    let bare = scapi::sb3::pack_sb3(&json, &Default::default()).unwrap();
+    mount_project(&server, 92, bare).await;
+    mount_asset_gets(&server).await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let project = client.download_project(92).await.unwrap();
+    assert_is_demo_sb3(&project.bytes);
+    assert!(project.missing.is_empty());
+}
+
+#[tokio::test]
+async fn scratch_2_projects_download_as_sb2() {
+    let server = MockServer::start().await;
+    let svg = md5ext(SVG, "svg");
+    let json = json!({"objName": "Stage", "costumes": [{"baseLayerID": -1, "baseLayerMD5": svg}]});
+    mount_project(&server, 90, serde_json::to_vec(&json).unwrap()).await;
+    mount_project(&server, 93, b"<html>busy</html>".to_vec()).await;
+    Mock::given(method("GET"))
+        .and(path(asset_path(&svg)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(SVG))
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let project = client.download_project(90).await.unwrap();
+    assert_eq!(project.format, ProjectFormat::Sb2);
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(project.bytes)).unwrap();
+    assert_eq!(
+        zip.file_names().collect::<Vec<_>>(),
+        ["project.json", "0.svg"]
+    );
+    assert!(matches!(
+        client.download_project(93).await,
+        Err(ScapiError::InvalidProject(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_damaged_asset_is_fetched_again_and_an_odd_one_is_kept() {
+    let server = MockServer::start().await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let (svg, wav) = (md5ext(SVG, "svg"), md5ext(WAV, "wav"));
+    Mock::given(method("GET"))
+        .and(path(asset_path(&svg)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(&SVG[..9]))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(asset_path(&svg)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(SVG))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(client.fetch_asset(&svg).await.unwrap(), SVG);
+    // The server really holds something else under this name, and says so twice.
+    Mock::given(method("GET"))
+        .and(path(asset_path(&wav)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"other"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    assert_eq!(client.fetch_asset(&wav).await.unwrap(), b"other");
+}
+
+#[tokio::test]
+async fn a_refused_token_is_replaced_and_an_unshared_project_is_not_found() {
+    let server = MockServer::start().await;
+    for token in ["old", "new"] {
+        Mock::given(method("GET"))
+            .and(path("/projects/94"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 94, "title": "Hack", "author": {"username": "cat"}, "project_token": token
+            })))
+            .up_to_n_times(if token == "old" { 1 } else { 9 })
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/94"))
+        .and(query_param("token", "new"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/94"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    mount_asset_gets(&server).await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    assert_is_demo_sb3(&client.download_project(94).await.unwrap().bytes);
+    let info = client.fetch_project(94).await.unwrap();
+    assert_eq!((info.title.as_str(), info.author.as_str()), ("Hack", "cat"));
+
+    assert!(matches!(
+        client.download_project(95).await,
         Err(ScapiError::NotFound(_))
     ));
 }
@@ -644,7 +767,7 @@ async fn upload_project_rejects_non_sb3_without_network() {
 
 #[tokio::test]
 async fn create_project_parses_content_name_and_encodes_title() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -678,7 +801,7 @@ async fn create_project_parses_content_name_and_encodes_title() {
 
 #[tokio::test]
 async fn create_project_accepts_numeric_content_name() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -966,13 +1089,13 @@ async fn shared_asset_cache_downloads_each_asset_once() {
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
         .unwrap()
         .with_asset_cache(cache);
-    assert_is_demo_sb3(&client.download_project(88).await.unwrap());
-    assert_is_demo_sb3(&client.download_project(89).await.unwrap());
+    assert_is_demo_sb3(&client.download_project(88).await.unwrap().bytes);
+    assert_is_demo_sb3(&client.download_project(89).await.unwrap().bytes);
 }
 
 #[tokio::test]
 async fn create_project_waits_out_a_429_and_tries_again() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -1005,7 +1128,7 @@ async fn create_project_waits_out_a_429_and_tries_again() {
 
 #[tokio::test]
 async fn cancelling_a_create_during_its_wait_sends_nothing_more() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -1045,6 +1168,12 @@ async fn cancelled_upload_never_replaces_project_json() {
 }
 
 /// The real waits are minutes long.
+/// A server on a port of its own. Creations are paced per server address, and the pooled servers
+/// `MockServer::start` hands out would bring along what an earlier test sent there.
+async fn creation_server() -> MockServer {
+    MockServer::builder().start().await
+}
+
 fn quick_limits() -> CreateLimits {
     CreateLimits {
         min_gap: Duration::from_millis(5),
@@ -1076,7 +1205,7 @@ fn empty_403() -> ResponseTemplate {
 
 #[tokio::test]
 async fn create_waits_out_a_403_while_the_session_still_works() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     mount_session(&server, true).await;
     Mock::given(method("POST"))
@@ -1103,7 +1232,7 @@ async fn create_waits_out_a_403_while_the_session_still_works() {
 
 #[tokio::test]
 async fn create_reports_a_lost_session_at_once() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     mount_session(&server, false).await;
     Mock::given(method("POST"))
@@ -1124,7 +1253,7 @@ async fn create_reports_a_lost_session_at_once() {
 
 #[tokio::test]
 async fn endless_429s_end_as_rate_limited_never_as_a_lost_session() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -1149,7 +1278,7 @@ async fn endless_429s_end_as_rate_limited_never_as_a_lost_session() {
 
 #[tokio::test]
 async fn creations_stay_inside_the_window() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -1177,7 +1306,7 @@ async fn creations_stay_inside_the_window() {
 
 #[tokio::test]
 async fn a_lost_create_answer_is_looked_up_instead_of_sent_again() {
-    let server = MockServer::start().await;
+    let server = creation_server().await;
     mount_asset_posts(&server).await;
     // 502: the project was made, but the answer never arrived.
     Mock::given(method("POST"))

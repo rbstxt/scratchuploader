@@ -359,6 +359,13 @@ fn sidebar_view(s: &State, p: Paint, lang: Lang) -> El {
         .gap(2.0)
         .child(sidebar_link(
             p,
+            "nav-from-url",
+            rune::icon(ic::DOWNLOAD, 16.0).color(p.k.c.icon_muted),
+            t(lang, "sidebar.from_url").to_string(),
+            |s: &mut State, tx: &mut Tx| s.open_from_url(tx),
+        ))
+        .child(sidebar_link(
+            p,
             "nav-history",
             rune::icon(ic::HISTORY, 16.0).color(p.k.c.icon_muted),
             t(lang, "sidebar.history").to_string(),
