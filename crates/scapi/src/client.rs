@@ -43,9 +43,9 @@ const EXTRA_RATE_LIMIT_RETRIES: u32 = 2;
 /// Scratch limits `POST projects.scratch.mit.edu` far harder than anything else, in two layers:
 /// the project server answers 403 (with an empty message, exactly like an expired session) to
 /// the seventh creation in a quick run, and the CDN in front answers 429 once there are more
-/// than about six in a minute. The CDN then refuses every creation for several minutes, and
-/// trying again too early doesn't help. Staying under the limit is much faster than running
-/// into it.
+/// than about six in a minute. The CDN then refuses every creation for ten minutes from that
+/// moment; asking again meanwhile neither helps nor makes it longer. Staying under the limit
+/// is much faster than running into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateLimits {
     /// The shortest gap between two creations.
@@ -56,7 +56,8 @@ pub struct CreateLimits {
     pub per_window: usize,
     /// How long to stay quiet after a 403 while the session still works.
     pub refused_wait: Duration,
-    /// How long to stay quiet after a 429. Doubles once if the limit is still closed.
+    /// How long to wait between tries after a 429. The limit may have closed long before this
+    /// app ran into it, so asking now and then beats always waiting the full ten minutes.
     pub limited_wait: Duration,
     /// How many times one creation sits a limit out before giving up.
     pub max_waits: u32,
@@ -69,8 +70,8 @@ impl Default for CreateLimits {
             window: Duration::from_secs(62),
             per_window: 5,
             refused_wait: Duration::from_secs(75),
-            limited_wait: Duration::from_secs(330),
-            max_waits: 5,
+            limited_wait: Duration::from_secs(120),
+            max_waits: 7,
         }
     }
 }
@@ -860,8 +861,7 @@ impl ScratchClient {
                             if waits > limits.max_waits {
                                 return Err(err);
                             }
-                            let quiet = limits.limited_wait * waits.min(2);
-                            gate.hold(quiet.max(asked.unwrap_or_default()));
+                            gate.hold(limits.limited_wait.max(asked.unwrap_or_default()));
                             continue;
                         }
                         401 | 403 => {

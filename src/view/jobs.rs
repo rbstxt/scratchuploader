@@ -232,8 +232,8 @@ fn status_text(job: &Job, lang: Lang, now_ms: i64) -> (String, Color, Option<f32
         JobStatus::Waiting { until_ms } => {
             let left = (until_ms - now_ms + 999) / 1000;
             let line = if left > 90 {
-                let min = (left + 59) / 60;
-                tf(lang, "jobs.rate_wait_min", &[("min", &min.to_string())])
+                // Scratch doesn't say when its limit lifts; only that it takes ten minutes at most.
+                t(lang, "jobs.rate_wait_long").to_string()
             } else if left > 0 {
                 tf(lang, "jobs.rate_wait", &[("secs", &left.to_string())])
             } else {

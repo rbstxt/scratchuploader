@@ -1143,8 +1143,8 @@ async fn endless_429s_end_as_rate_limited_never_as_a_lost_session() {
         .unwrap_err();
     assert!(matches!(err, ScapiError::RateLimited(_)), "{err:?}");
     assert!(!client.check_auth_error(err).await.is_auth_error());
-    // 60 ms once, then 120 ms three times.
-    assert!(started.elapsed() >= Duration::from_millis(400));
+    // Four waits of 60 ms between the five tries.
+    assert!(started.elapsed() >= Duration::from_millis(240));
 }
 
 #[tokio::test]
