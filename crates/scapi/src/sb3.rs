@@ -222,6 +222,15 @@ mod tests {
     }
 
     #[test]
+    fn unpacking_keeps_block_order_and_every_digit() {
+        // Scratch runs scripts in block order, so "z" has to stay ahead of "a".
+        let json = r#"{"targets":[{"costumes":[],"sounds":[],"blocks":{"z":{"x":119.99999999999993},"a":{"x":1.0200004577636719}}}],"meta":{}}"#;
+        let sb3 = pack_sb3(json.as_bytes(), &BTreeMap::new()).unwrap();
+        let sent = unpack_sb3(&sb3).unwrap().project_json();
+        assert_eq!(String::from_utf8(sent).unwrap(), json);
+    }
+
+    #[test]
     fn md5ext_validation_rejects_paths_and_odd_names() {
         assert!(is_valid_md5ext("0123456789abcdef0123456789abcdef.svg"));
         assert!(!is_valid_md5ext("0123456789ABCDEF0123456789abcdef.svg"));

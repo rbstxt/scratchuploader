@@ -16,10 +16,13 @@ pub enum ScapiError {
         /// Short snippet of the response body.
         message: String,
     },
-    /// The session is missing, expired, or rejected with 401.
+    /// The session is missing or expired. Only reported when Scratch says so plainly (a 401, a
+    /// redirect to the login page, or a `/session/` answer without a user).
     #[error("unauthorized: {0}")]
     Unauthorized(String),
-    /// The authenticated account is not allowed to perform this action.
+    /// The server answered 403. This is *not* proof of an expired session: Scratch sends the
+    /// same empty 403 when an account creates projects too quickly. Use
+    /// [`ScratchClient::check_auth_error`](crate::ScratchClient::check_auth_error) to find out.
     #[error("forbidden: {0}")]
     Forbidden(String),
     /// The requested resource does not exist.
@@ -49,12 +52,10 @@ pub enum ScapiError {
 }
 
 impl ScapiError {
-    /// Returns `true` when the error indicates missing, expired, or rejected auth.
+    /// Returns `true` when the session is known to be missing or expired, so signing in again
+    /// is the fix. A 403 alone doesn't count; see [`Forbidden`](Self::Forbidden).
     pub fn is_auth_error(&self) -> bool {
-        matches!(
-            self,
-            Self::Unauthorized(_) | Self::InvalidSession(_) | Self::Forbidden(_)
-        )
+        matches!(self, Self::Unauthorized(_) | Self::InvalidSession(_))
     }
 }
 
