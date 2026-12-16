@@ -195,6 +195,9 @@ pub fn checkbox(
         .indeterminate(mixed)
         .on_toggle_tx(move |s: &mut State, tx: &mut Tx| press(s, tx))
         .build(p.k)
+        // The label is hidden, so drop the gap the kit leaves for it; otherwise the box sits
+        // off-centre wherever it is centred in something.
+        .gap(0.0)
         .key(key)
         .press_on_return()
         .cursor(Cursor::Pointer)

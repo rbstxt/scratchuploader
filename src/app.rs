@@ -15,8 +15,8 @@ use crate::backend::{AppEvent, Backend, BootAccount, Emit, UploadJob, UploadResu
 use crate::i18n::{t, tf};
 use crate::model::{
     AccountIndex, AccountMeta, AuthKind, BulkAction, CacheFile, HistoryEntry, HistoryFile, Lang,
-    PROJECT_KINDS, Project, ProjectKind, Settings, SortKey, ThemePref, format_iso_short,
-    visible_projects,
+    PROJECT_KINDS, Project, ProjectKind, SORT_KEYS, Settings, SortKey, ThemePref, ViewMode,
+    format_iso_short, visible_projects,
 };
 use crate::store;
 
@@ -75,6 +75,8 @@ pub struct UploadState {
     pub error: Option<String>,
     pub preparing: bool,
     pub progress: Option<(usize, usize, String)>,
+    /// The last look before anything is sent to Scratch: what will be created and replaced.
+    pub confirming: bool,
 }
 
 impl UploadState {
@@ -87,6 +89,7 @@ impl UploadState {
             error: None,
             preparing: false,
             progress: None,
+            confirming: false,
         }
     }
 }
@@ -105,9 +108,13 @@ pub struct UploadCandidate {
 
 pub struct EditState {
     pub project_id: u64,
+    /// The title on Scratch when the dialog opened, to show what the save replaces.
+    pub original_title: String,
     pub title: TextEdit,
     pub busy: bool,
     pub error: Option<String>,
+    /// The last look before the new title is sent to Scratch.
+    pub confirming: bool,
 }
 
 pub enum OpProgress {
@@ -172,6 +179,10 @@ pub struct State {
     pub query: TextEdit,
     pub sort: SortKey,
     pub sort_asc: bool,
+    /// The in-app sort menu, on platforms without native pop-up menus.
+    pub sort_menu_open: bool,
+    /// Width of the project list area, for the number of grid columns.
+    pub grid_w: f32,
     pub selection: HashSet<u64>,
     pub focused: Option<u64>,
     pub anchor: Option<u64>,
@@ -241,6 +252,8 @@ impl State {
             query: TextEdit::new(String::new()),
             sort: SortKey::default(),
             sort_asc: SortKey::default().default_asc(),
+            sort_menu_open: false,
+            grid_w: 0.0,
             selection: HashSet::new(),
             focused: None,
             anchor: None,
@@ -691,6 +704,12 @@ impl State {
         tx.instant();
     }
 
+    /// Close the detail inspector, keeping whatever is ticked.
+    pub fn close_detail(&mut self, tx: &mut Tx) {
+        self.focused = None;
+        tx.instant();
+    }
+
     /// Replaces the selection with the visible rows between the anchor and `id`.
     fn select_range_to(&mut self, id: u64) {
         let ids: Vec<u64> = self.visible().iter().map(|p| p.id).collect();
@@ -807,6 +826,81 @@ impl State {
     pub fn toggle_sort_dir(&mut self, tx: &mut Tx) {
         self.sort_asc = !self.sort_asc;
         tx.instant();
+    }
+
+    /// Sort by `key`; picking the key already in use flips the direction, as a column header
+    /// does.
+    pub fn sort_by_column(&mut self, key: SortKey, tx: &mut Tx) {
+        if self.sort == key {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort = key;
+            self.sort_asc = key.default_asc();
+        }
+        tx.instant();
+    }
+
+    /// The sort dropdown: a native menu where the platform has one, the app's own otherwise.
+    pub fn open_sort_menu(&mut self, tx: &mut Tx) {
+        if rune::popup_menu_supported() {
+            let menu = sort_menu(self.lang, self.sort, self.sort_asc);
+            tx.popup_menu(menu, "sort-menu-btn", |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    s.pick_sort(id, tx);
+                }
+            });
+        } else {
+            self.sort_menu_open = !self.sort_menu_open;
+            tx.instant();
+        }
+    }
+
+    pub fn close_sort_menu(&mut self, tx: &mut Tx) {
+        if self.sort_menu_open {
+            self.sort_menu_open = false;
+            tx.instant();
+        }
+    }
+
+    /// Apply a sort menu item: `key:<key>` picks what to sort by (with its usual direction),
+    /// `dir:asc` / `dir:desc` the direction.
+    pub fn pick_sort(&mut self, id: &str, tx: &mut Tx) {
+        match id {
+            "dir:asc" => self.sort_asc = true,
+            "dir:desc" => self.sort_asc = false,
+            other => {
+                if let Some(key) = other
+                    .strip_prefix("key:")
+                    .and_then(|k| SORT_KEYS.into_iter().find(|s| s.id() == k))
+                    && key != self.sort
+                {
+                    self.sort = key;
+                    self.sort_asc = key.default_asc();
+                }
+            }
+        }
+        self.sort_menu_open = false;
+        tx.instant();
+    }
+
+    pub fn set_view(&mut self, view: ViewMode, tx: &mut Tx) {
+        if self.settings.view != view {
+            self.settings.view = view;
+            self.backend.spawn_save_settings(self.settings.clone());
+        }
+        tx.instant();
+    }
+
+    /// Columns in the project grid for the list area's current width.
+    pub fn grid_cols(&self) -> usize {
+        grid_columns(self.grid_w)
+    }
+
+    pub fn set_grid_width(&mut self, w: f32, tx: &mut Tx) {
+        if (self.grid_w - w).abs() >= 1.0 {
+            self.grid_w = w;
+            tx.instant();
+        }
     }
 
     // ------------------------------------------------------------------ queries
@@ -1046,6 +1140,7 @@ impl State {
             error: None,
             preparing: true,
             progress: None,
+            confirming: false,
         }));
         self.backend.spawn_prepare_upload(seq, paths);
         tx.instant();
@@ -1082,6 +1177,29 @@ impl State {
         tx.instant();
     }
 
+    /// The upload button in the file list: show what will be created and replaced on Scratch
+    /// first. The confirm step's own button sends the files.
+    pub fn upload_review(&mut self, tx: &mut Tx) {
+        if let Some(Modal::Upload(up)) = &mut self.modal {
+            let ready = up
+                .candidates
+                .iter()
+                .any(|c| c.selected && c.error.is_none() && c.bytes.is_some());
+            if up.phase == UploadPhase::Ready && ready {
+                up.confirming = true;
+            }
+        }
+        tx.instant();
+    }
+
+    /// Back from the upload's last look to the file list, keeping every choice.
+    pub fn upload_review_back(&mut self, tx: &mut Tx) {
+        if let Some(Modal::Upload(up)) = &mut self.modal {
+            up.confirming = false;
+        }
+        tx.instant();
+    }
+
     pub fn upload_start(&mut self, tx: &mut Tx) {
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
@@ -1111,6 +1229,7 @@ impl State {
                     return;
                 }
                 let total = jobs.len();
+                up.confirming = false;
                 up.phase = UploadPhase::Uploading;
                 up.progress = Some((0, total, String::new()));
                 up.results.clear();
@@ -1150,6 +1269,7 @@ impl State {
             up.candidates[idx].selected = failed;
         }
         up.phase = UploadPhase::Ready;
+        up.confirming = false;
         up.results.clear();
         up.progress = None;
         up.auth_failed = false;
@@ -1160,6 +1280,7 @@ impl State {
     pub fn upload_back_to_pick(&mut self, tx: &mut Tx) {
         if let Some(Modal::Upload(up)) = &mut self.modal {
             up.phase = UploadPhase::Picking;
+            up.confirming = false;
             up.candidates.clear();
             up.results.clear();
             up.error = None;
@@ -1321,15 +1442,10 @@ impl State {
         if ids.is_empty() {
             return;
         }
-        match action {
-            BulkAction::Share | BulkAction::Restore => {
-                self.start_bulk(action, ids, tx);
-            }
-            BulkAction::Unshare | BulkAction::Trash | BulkAction::DeleteForever => {
-                self.modal = Some(Modal::Confirm(ConfirmState { action, ids }));
-                tx.instant();
-            }
-        }
+        // Everything here changes the projects on Scratch, so it always gets a last look.
+        self.sort_menu_open = false;
+        self.modal = Some(Modal::Confirm(ConfirmState { action, ids }));
+        tx.instant();
     }
 
     pub fn confirm_accept(&mut self, tx: &mut Tx) {
@@ -1414,14 +1530,57 @@ impl State {
         let title = project.title.clone();
         self.modal = Some(Modal::Edit(EditState {
             project_id: id,
+            original_title: title.clone(),
             title: TextEdit::new(title),
             busy: false,
             error: None,
+            confirming: false,
         }));
         tx.instant();
     }
 
+    /// Save in the edit dialog: check the title, then show what will change on Scratch before
+    /// anything is sent. An unchanged title just closes the dialog.
     pub fn edit_save(&mut self, tx: &mut Tx) {
+        let Some(Modal::Edit(edit)) = &mut self.modal else {
+            return;
+        };
+        if edit.busy {
+            return;
+        }
+        if edit.confirming {
+            self.edit_commit(tx);
+            return;
+        }
+        let title = edit.title.text.trim().to_string();
+        if title.is_empty() {
+            edit.error = Some(t(self.lang, "edit.empty_title").to_string());
+            tx.instant();
+            return;
+        }
+        if title == edit.original_title.trim() {
+            self.modal = None;
+            tx.instant();
+            return;
+        }
+        edit.error = None;
+        edit.confirming = true;
+        tx.instant();
+    }
+
+    /// Back from the edit dialog's last look to the title field.
+    pub fn edit_back(&mut self, tx: &mut Tx) {
+        if let Some(Modal::Edit(edit)) = &mut self.modal {
+            if !edit.busy {
+                edit.confirming = false;
+                tx.focus("edit-title-input", true);
+            }
+        }
+        tx.instant();
+    }
+
+    /// Send the new title to Scratch.
+    pub fn edit_commit(&mut self, tx: &mut Tx) {
         let Some(Modal::Edit(mut edit)) = self.modal.take() else {
             return;
         };
@@ -1432,6 +1591,7 @@ impl State {
         let title = edit.title.text.trim().to_string();
         if title.is_empty() {
             edit.error = Some(t(self.lang, "edit.empty_title").to_string());
+            edit.confirming = false;
             self.modal = Some(Modal::Edit(edit));
             tx.instant();
             return;
@@ -2197,6 +2357,44 @@ fn color_scheme_for(pref: ThemePref) -> ColorScheme {
     }
 }
 
+// ---------------------------------------------------------------------- sort menu / grid
+
+/// The native sort dropdown: what to sort by, then which way, each with a tick on the current
+/// choice. Directions are named for the key ("newest first"), not as bare "ascending".
+fn sort_menu(lang: Lang, sort: SortKey, asc: bool) -> rune::PopupMenu {
+    let mut menu = rune::PopupMenu::new();
+    for key in SORT_KEYS {
+        menu = menu.item(
+            rune::PopupItem::new(format!("key:{}", key.id()), t(lang, key.label_key()))
+                .checked(key == sort),
+        );
+    }
+    let first_asc = sort.default_asc();
+    menu = menu.separator();
+    for dir_asc in [first_asc, !first_asc] {
+        let id = if dir_asc { "dir:asc" } else { "dir:desc" };
+        menu = menu.item(
+            rune::PopupItem::new(id, t(lang, sort.dir_label_key(dir_asc))).checked(dir_asc == asc),
+        );
+    }
+    menu
+}
+
+/// Smallest width of a card in the project grid, and the gap between cards.
+pub const GRID_CARD_MIN: f32 = 184.0;
+pub const GRID_GAP: f32 = 12.0;
+/// Side padding of the project grid.
+pub const GRID_PAD: f32 = 16.0;
+
+/// How many cards fit across a list area `w` points wide (at least one).
+pub fn grid_columns(w: f32) -> usize {
+    if w <= 0.0 {
+        return 4;
+    }
+    let room = w - GRID_PAD * 2.0 + GRID_GAP;
+    ((room / (GRID_CARD_MIN + GRID_GAP)).floor() as usize).max(1)
+}
+
 // ---------------------------------------------------------------------- keyboard / poll
 
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2235,7 +2433,27 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if matches!(ev.key, Key::Up | Key::Down) && !ev.mods.cmd && !ev.mods.alt && !tx.text_focused() {
-        let delta = if matches!(ev.key, Key::Up) { -1 } else { 1 };
+        // In the grid, up and down go a whole row of cards.
+        let step = if s.settings.view == ViewMode::Grid {
+            s.grid_cols() as i32
+        } else {
+            1
+        };
+        let delta = if matches!(ev.key, Key::Up) {
+            -step
+        } else {
+            step
+        };
+        s.move_focus(delta, ev.mods.shift, tx);
+        return true;
+    }
+    if matches!(ev.key, Key::Left | Key::Right)
+        && s.settings.view == ViewMode::Grid
+        && !ev.mods.cmd
+        && !ev.mods.alt
+        && !tx.text_focused()
+    {
+        let delta = if matches!(ev.key, Key::Left) { -1 } else { 1 };
         s.move_focus(delta, ev.mods.shift, tx);
         return true;
     }
@@ -2260,6 +2478,10 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if matches!(ev.key, Key::Escape) && ev.mods.is_empty() {
+        if s.sort_menu_open {
+            s.close_sort_menu(tx);
+            return true;
+        }
         if !s.selection.is_empty() && !tx.text_focused() {
             s.clear_selection(tx);
             return true;
@@ -2598,6 +2820,7 @@ fn seed_explorer(s: &mut State) {
         lang: Lang::Ja,
         theme: ThemePref::System,
         last_account: Some(DEMO_ACCOUNT.to_string()),
+        ..Settings::default()
     };
     s.accounts = demo_accounts();
     s.active = Some(DEMO_ACCOUNT.to_string());
@@ -2656,6 +2879,7 @@ fn scene_login(s: &mut State) {
         lang: Lang::Ja,
         theme: ThemePref::System,
         last_account: None,
+        ..Settings::default()
     };
     s.accounts.clear();
     s.active = None;
@@ -2759,6 +2983,28 @@ fn scene_confirm_delete(s: &mut State) {
     }));
 }
 
+fn scene_confirm_share(s: &mut State) {
+    seed_explorer(s);
+    let ids: Vec<u64> = s.visible().iter().take(7).map(|p| p.id).collect();
+    for id in &ids {
+        s.selection.insert(*id);
+    }
+    s.modal = Some(Modal::Confirm(ConfirmState {
+        action: BulkAction::Share,
+        ids,
+    }));
+}
+
+fn scene_list(s: &mut State) {
+    scene_selected(s);
+    s.settings.view = ViewMode::List;
+}
+
+fn scene_sort_menu(s: &mut State) {
+    seed_explorer(s);
+    s.sort_menu_open = true;
+}
+
 fn scene_upload(s: &mut State) {
     seed_explorer(s);
     let update_id = DEMO_UPDATE_ID;
@@ -2809,6 +3055,7 @@ fn scene_upload(s: &mut State) {
         error: None,
         preparing: false,
         progress: None,
+        confirming: false,
     }));
 }
 
@@ -2822,6 +3069,7 @@ fn scene_upload_uploading(s: &mut State) {
         error: None,
         preparing: false,
         progress: Some((1, 3, "Beat Maker".to_string())),
+        confirming: false,
     }));
 }
 
@@ -2866,6 +3114,7 @@ fn scene_upload_done(s: &mut State) {
         error: None,
         preparing: false,
         progress: None,
+        confirming: false,
     }));
 }
 
@@ -2935,9 +3184,11 @@ fn scene_edit(s: &mut State) {
         s.selection.insert(id);
         s.modal = Some(Modal::Edit(EditState {
             project_id: id,
+            original_title: title.clone(),
             title: TextEdit::new(title),
             busy: false,
             error: None,
+            confirming: false,
         }));
     }
 }
@@ -3003,6 +3254,9 @@ pub const SCENES: &'static [(&'static str, fn(&mut State))] = &[
     ("selected", scene_selected),
     ("trash", scene_trash),
     ("confirm-delete", scene_confirm_delete),
+    ("confirm-share", scene_confirm_share),
+    ("list", scene_list),
+    ("sort-menu", scene_sort_menu),
     ("upload", scene_upload),
     ("upload-uploading", scene_upload_uploading),
     ("upload-done", scene_upload_done),

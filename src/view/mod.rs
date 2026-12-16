@@ -5,7 +5,7 @@ pub mod login;
 pub mod modals;
 pub mod widgets;
 
-use rune::{Color, Cursor, Cx, El, TextStyle, Tx, col, el, row, text};
+use rune::{Cursor, Cx, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{Phase, State, Toast, ToastKind};
 use crate::i18n::t;
@@ -32,8 +32,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .fill(p.k.c.bg_base)
-        .child(ambient_backdrop(p))
+        .fill(p.window_bg())
+        .child(window_backdrop(p))
         .child(content);
 
     if s.modal.is_some() {
@@ -73,43 +73,14 @@ fn paths_are_supported(paths: Option<&[std::path::PathBuf]>) -> bool {
     })
 }
 
-/// Full-window pinned decoration behind everything: a warm ember bloom in dark (very faint
-/// neutral bloom in light), non-interactive so drops and clicks pass straight to the root.
-fn ambient_backdrop(p: Paint) -> El {
-    let (glow, max_a, mid_a) = if p.dark {
-        (rune_theme_opencode::brand(true), 0.20, 0.07)
-    } else {
-        (p.k.c.text_base, 0.035, 0.012)
-    };
-    let mut layer = el()
-        .key("ambient")
+/// Full-window flat fill behind everything (black in dark), non-interactive so drops and
+/// clicks pass straight to the root.
+fn window_backdrop(p: Paint) -> El {
+    el().key("ambient")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(p.k.c.bg_base)
-        .radial_gradient(
-            [0.5, 0.9],
-            [900.0, 460.0],
-            [
-                (0.0, glow.alpha(max_a)),
-                (0.55, glow.alpha(mid_a)),
-                (1.0, Color::TRANSPARENT),
-            ],
-        )
+        .fill(p.window_bg())
         .inert()
-        .a11y_hidden();
-    if p.dark {
-        layer = layer.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radial_gradient(
-                    [0.5, 0.0],
-                    [680.0, 320.0],
-                    [
-                        (0.0, p.k.c.text_base.alpha(0.04)),
-                        (1.0, Color::TRANSPARENT),
-                    ],
-                ),
-        );
-    }
-    layer
+        .a11y_hidden()
 }
 
 fn boot_view(s: &State, p: Paint) -> El {

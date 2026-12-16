@@ -7,7 +7,7 @@
 
 ScratchUploader は、Scratch にログインして、共有・非共有・ゴミ箱の作品をファイルエクスプローラー感覚で整理し、一括 ZIP エクスポートや一括アップロードができる Rune 製デスクトップアプリです。macOS / Windows / Linux での動作を予定しています。
 
-UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒・白・グレー、控えめな ember グラデーション）に沿って設計しています。ダークサイドバー＋浮き上がった角丸パネルの中に「リスト＋詳細」スタイルのエクスプローラーを備え、既定の外観は **システム追従**（ライト / ダークは設定で切り替え可能）です。
+UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒・白・グレー）に沿って設計しています。黒一色のサイドバー（アカウント切り替えは左下）＋浮き上がった角丸パネルの中に、グリッド / リストを切り替えられる作品一覧と、選んだときだけ開く詳細パネルを備え、既定の外観は **システム追従**（ライト / ダークは設定で切り替え可能）です。
 
 > これは Scratch 公式のクライアントではありません。Scratch / Scratch Team とは関係のない非公式ツールです。
 
@@ -16,10 +16,10 @@ UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒
 - **ログイン**: ユーザー名＋パスワード、またはセッションID（`scratchsessionsid`）の 2 方式。
 - **複数アカウント**: アカウントを保存して切り替え。シークレット（セッションID）は OS の資格情報ストア（macOS キーチェーン / Windows 資格情報マネージャー / Linux Secret Service）に Rune の `credentials` 経由で保存します。
 - **作品一覧**: 「すべて / 共有 / 非共有 / ゴミ箱」を切り替え。Hex/OpenCode 風のリスト＋詳細ビュー（サムネイル・タイトル・状態タグ・ID・更新日時、右側に詳細・統計・操作）で表示します。サムネイルがない作品には、作品 ID から安定して決まる低彩度のプレースホルダーアート（グラデーション＋グリフ）を表示します。
-- **選択・検索・並び替え**: チェックボックスによる複数選択と「すべて選択」（⌘/Ctrl+A、一部選択時は mixed / indeterminate 表示）、タイトル・ID の検索、更新日時 / タイトル / ID / 閲覧数での昇順・降順並び替え。
+- **選択・検索・並び替え**: チェックボックスによる複数選択と「すべて選択」（⌘/Ctrl+A、一部選択時は mixed / indeterminate 表示）、一覧のすぐ上にあるタイトル・ID の検索、ドロップダウンから選ぶ並び替え（更新日時 / タイトル / ID / 閲覧数、昇順・降順）、リスト表示では列見出しをクリックしても並び替えできます。
 - **一括 ZIP エクスポート**: 選択した作品を `<ID>_<タイトル>.sb3` と `meta.json` にまとめて ZIP で書き出します。個別の `.sb3` ダウンロードにも対応。
 - **一括アップロード**: ZIP または個別の `.sb3` をアップロード。ドラッグ＆ドロップ対応。エクスポートした ZIP の `meta.json` にある ID を見て「新規作成」か「既存を更新」を選べます。上書き前に対象一覧を確認でき、タイトル重複も警告します。
-- **一括操作**: 共有 / 非共有 / ゴミ箱へ移動 / 復元 / 完全削除を確認ダイアログ付きで実行。
+- **一括操作**: 共有 / 非共有 / ゴミ箱へ移動 / 復元 / 完全削除を確認ダイアログ付きで実行。アップロードやタイトル変更も含め、Scratch 側に影響する操作は必ず対象の作品と件数を見せて確認してから実行します。
 - **作品の詳細パネル**: サムネイル、説明、ID、作者、各種日時、統計、Scratch で開くリンク、タイトル編集。
 - **オフラインキャッシュとバックアップ履歴**: 作品一覧・サムネイルをキャッシュしてオフラインでも閲覧可能。バックアップ履歴から再アップロードしたり、フォルダで表示したりできます。
 - **表示設定**: 日本語 / English の UI 切り替え、ライト / ダーク / システム外観（既定はシステム追従）。
@@ -49,7 +49,7 @@ macOS 版は公証（notarize）していないため、初回は右クリック
 | **ライト: エクスプローラー＋詳細** | **ライト: 一覧** |
 | ![ライト: エクスプローラー＋詳細](docs/screenshots/selected.png) | ![ライト: 一覧](docs/screenshots/explorer.png) |
 
-利用できるシーン（ライト・18 シーン）: `login`, `gate`, `explorer`, `selected`, `trash`, `confirm-delete`, `upload`, `upload-uploading`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
+利用できるシーン（ライト・21 シーン）: `login`, `gate`, `explorer`, `selected`, `list`, `sort-menu`, `trash`, `confirm-delete`, `confirm-share`, `upload`, `upload-uploading`, `upload-done`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
 
 ダークテーマのバリアント（8 シーン）: `login-dark`, `explorer-dark`, `selected-dark`, `upload-dark`, `upload-uploading-dark`, `upload-done-dark`, `accounts-dark`, `toast-dark`
 
@@ -59,7 +59,7 @@ macOS 版は公証（notarize）していないため、初回は右クリック
 - **`crates/scapi`**: [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi) の Rust ポート。認証、作品一覧、ダウンロード / アップロード / 新規作成、共有・非共有、ゴミ箱・復元・完全削除、メタデータ更新、サムネイル取得を担当します。プロジェクトサーバーは project.json だけを持ち、コスチュームと音は別のアセットサーバーにあるため、`.sb3` の書き出しでは project.json と各アセットを取得して ZIP にまとめ、アップロードでは各アセットを先に送ってから project.json を保存します（`crates/scapi/src/sb3.rs`）。HTTP は `reqwest` + `rustls` を使用し、`wiremock` によるリクエスト形状のテストを備えています。
 - **非同期処理**: ネットワーク・ディスク I/O・資格情報ストア・アーカイブ生成はバックエンド側の tokio ランタイムで実行し、UI スレッドは `AppHandle::update` 経由のイベント更新だけを行います。
 - **保存場所**: Rune の `dirs::AppDirs`（アプリ ID `com.scratchuploader.app`）配下のデータ / キャッシュ / 設定ディレクトリに JSON ファイルやサムネイルを保存します。
-- **デザインシステム**: [Rune](https://github.com/anomalyco/rune) の `rune-kit`（`default-features = false`）と `rune-theme-opencode` を直接利用しています。カラートークン・コンポーネントは OpenCode ブランドガイドライン（単一のニュートラルグレースケール、ink プライマリボタン、選択・フォーカスに link-blue アクセント）に従い、[Hex](https://github.com/anomalyco/hex) のデザインシステム（サイドバー＋浮き上がったパネル、リスト / 詳細の分割、静止時は隠れるスクロールバー）を参考にしています。ダークテーマには控えめな ember のアンビエントグラデーションを重ねています。
+- **デザインシステム**: [Rune](https://github.com/anomalyco/rune) の `rune-kit`（`default-features = false`）と `rune-theme-opencode` を直接利用しています。カラートークン・コンポーネントは OpenCode ブランドガイドライン（単一のニュートラルグレースケール、ink プライマリボタン、選択・フォーカスに link-blue アクセント）に従い、[Hex](https://github.com/anomalyco/hex) のデザインシステム（サイドバー＋浮き上がったパネル、リスト / 詳細の分割、静止時は隠れるスクロールバー）を参考にしています。ダークテーマの背景とサイドバーはグラデーションなしの #000 です。
 - **フォント**: Inter（本文・UI）、IBM Plex Mono（数値・メタ情報）、Noto Sans JP（日本語フォールバック）。Rune の `AppSpec` でフォントを埋め込み、`Hani` / `Hrkt` スクリプトのフォールバックも Noto Sans JP に設定しています。いずれも SIL Open Font License 1.1 です。
 - **Rune の固定**: `rune`、`rune-kit`、`rune-theme-opencode` および `[patch.crates-io]` のエントリは Rune `dev` の特定リビジョン（`21b8b993dd96148fcda3d74081eb30c9cf01a5e6`）に固定しています。`Cargo.lock` もこの新しい固定に解決済みです。
 
@@ -147,7 +147,7 @@ scratchuploader/
 │   ├── main.rs             # エントリポイント
 │   ├── app.rs              # アプリ状態とイベント処理
 │   ├── view/               # Rune の画面・コンポーネント
-│   │   ├── explorer.rs     # サイドバー＋リスト / 詳細のエクスプローラー
+│   │   ├── explorer.rs     # サイドバー＋グリッド / リスト＋詳細のエクスプローラー
 │   │   ├── login.rs        # ログイン / アカウント選択
 │   │   ├── modals.rs       # アップロード・設定・履歴などのモーダル
 │   │   └── widgets.rs      # 共有ウィジェット（ボタン・チェックボックス等）
@@ -168,7 +168,7 @@ scratchuploader/
 
 ## English Summary
 
-**ScratchUploader** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects in an OpenCode/Hex-inspired minimal black/white/grey list-detail explorer (thumbnail, title, status tag, ID and update time on the left; details, stats and actions on the right), search, sort and multi-select (with an indeterminate "select all" state), bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs, a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes (defaults to following the system), and keyboard shortcuts. The UI uses `rune-kit` and `rune-theme-opencode` with OpenCode brand tokens (single neutral grey scale, ink primary buttons, link-blue accent for selection/focus), a subtle ember ambient gradient in dark mode, Hex-style sidebar plus raised panel layout and hidden-at-rest scrollbars, and embedded Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1, Japanese script fallback configured).
+**ScratchUploader** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects in an OpenCode/Hex-inspired minimal black/white/grey explorer with a thumbnail grid or a dense list view and a detail panel that opens on selection, search above the list, a sort dropdown, and multi-select (with an indeterminate "select all" state), bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs (every action that changes something on Scratch, including uploads and title edits, asks first), a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes (defaults to following the system), and keyboard shortcuts. The UI uses `rune-kit` and `rune-theme-opencode` with OpenCode brand tokens (single neutral grey scale, ink primary buttons, link-blue accent for selection/focus), a flat #000 background in dark mode, a Hex-style sidebar (account switcher at the bottom left) plus raised panel layout and hidden-at-rest scrollbars, and embedded Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1, Japanese script fallback configured).
 
 The Scratch API client lives in `crates/scapi`, a Rust port of [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi). Passwords are used once to obtain a session ID and are never stored; only the session ID is kept in the OS credential store. Data and caches are plain JSON/image files in the app directories (`com.scratchuploader.app`).
 

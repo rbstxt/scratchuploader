@@ -27,6 +27,8 @@ pub static EYE: &Icon = &rune_theme_opencode::icons::EYE;
 pub static EYE_OFF: &Icon = &rune_theme_opencode::icons::OUTLINE_EYE_SLASH;
 pub static PENCIL: &Icon = &rune_theme_opencode::icons::EDIT;
 pub static MORE: &Icon = &rune_theme_opencode::icons::OUTLINE_DOTS;
+/// Up-and-down chevrons: a dropdown or a menu that opens either way.
+pub static SELECTOR: &Icon = &rune_theme_opencode::icons::SELECTOR;
 
 static UPLOAD_GLYPH: Icon = Icon {
     name: "su-upload",
@@ -85,6 +87,22 @@ static SORT_DESC_GLYPH: Icon = Icon {
 };
 /// Descending sort direction (arrow down).
 pub static SORT_DESC: &Icon = &SORT_DESC_GLYPH;
+
+static GRID_GLYPH: Icon = Icon {
+    name: "su-grid",
+    view: 16.0,
+    body: r#"<path d="M3 2.75H6.25C6.66 2.75 7 3.09 7 3.5V6.25C7 6.66 6.66 7 6.25 7H3.5C3.09 7 2.75 6.66 2.75 6.25V3.5C2.75 3.09 3.09 2.75 3.5 2.75ZM9.75 2.75H12.5C12.91 2.75 13.25 3.09 13.25 3.5V6.25C13.25 6.66 12.91 7 12.5 7H9.75C9.34 7 9 6.66 9 6.25V3.5C9 3.09 9.34 2.75 9.75 2.75ZM3.5 9H6.25C6.66 9 7 9.34 7 9.75V12.5C7 12.91 6.66 13.25 6.25 13.25H3.5C3.09 13.25 2.75 12.91 2.75 12.5V9.75C2.75 9.34 3.09 9 3.5 9ZM9.75 9H12.5C12.91 9 13.25 9.34 13.25 9.75V12.5C13.25 12.91 12.91 13.25 12.5 13.25H9.75C9.34 13.25 9 12.91 9 12.5V9.75C9 9.34 9.34 9 9.75 9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+};
+/// Grid view: four tiles.
+pub static GRID: &Icon = &GRID_GLYPH;
+
+static LIST_GLYPH: Icon = Icon {
+    name: "su-list",
+    view: 16.0,
+    body: r#"<path d="M5.75 3.75H13.25M5.75 8H13.25M5.75 12.25H13.25M2.75 3.75H3M2.75 8H3M2.75 12.25H3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+/// List view: rows.
+pub static LIST: &Icon = &LIST_GLYPH;
 
 static LOGOUT_GLYPH: Icon = Icon {
     name: "su-logout",

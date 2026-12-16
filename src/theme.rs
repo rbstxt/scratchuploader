@@ -58,8 +58,8 @@ pub const SIDEBAR_W: f32 = 208.0;
 pub const NAV_H: f32 = 32.0;
 /// Pane header height.
 pub const HEADER_H: f32 = 56.0;
-/// Preferred list column width in list + detail panes.
-pub const LIST_W: f32 = 392.0;
+/// Width of the detail inspector beside the project list.
+pub const INSPECTOR_W: f32 = 320.0;
 /// Two-line list item height.
 pub const ITEM_H: f32 = 56.0;
 /// Standard field height.
@@ -108,6 +108,16 @@ impl Paint {
 
     pub fn text(self) -> Color {
         self.k.c.text_base
+    }
+
+    /// The window itself, behind the sidebar and the content panel: flat black in dark, the
+    /// kit's flat base in light. No gradients.
+    pub fn window_bg(self) -> Color {
+        if self.dark {
+            Color::BLACK
+        } else {
+            self.k.c.bg_base
+        }
     }
 
     pub fn muted(self) -> Color {

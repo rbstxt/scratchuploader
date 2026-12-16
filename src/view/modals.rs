@@ -41,7 +41,7 @@ pub fn modal_view(s: &State, p: Paint, lang: Lang) -> El {
         Some(Modal::Accounts) => accounts_modal(s, p, lang),
         Some(Modal::History) => history_modal(s, p, lang),
         Some(Modal::Settings) => settings_modal(s, p, lang),
-        Some(Modal::Confirm(confirm)) => confirm_modal(confirm, p, lang),
+        Some(Modal::Confirm(confirm)) => confirm_modal(s, confirm, p, lang),
         Some(Modal::Upload(up)) => upload_modal(s, up, p, lang),
         Some(Modal::Edit(edit)) => edit_modal(edit, p, lang),
         None => el(),
@@ -564,7 +564,59 @@ fn settings_modal(s: &State, p: Paint, lang: Lang) -> El {
 
 // ---------------------------------------------------------------------- confirm
 
-fn confirm_modal(confirm: &ConfirmState, p: Paint, lang: Lang) -> El {
+/// How many project names a confirm dialog lists before "and N more".
+const CONFIRM_NAMES: usize = 5;
+
+/// The projects an action is about to touch, by name, so the last look says which ones.
+fn affected_list(s: &State, ids: &[u64], p: Paint, lang: Lang) -> El {
+    let mut list = col()
+        .key("confirm-names")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(2.0)
+        .radius(p.k.radius.md)
+        .fill(p.k.c.layer_01)
+        .border(p.hair, p.k.c.border_muted);
+    for id in ids.iter().take(CONFIRM_NAMES) {
+        let title = s
+            .find_project(*id)
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| format!("#{id}"));
+        list = list.child(
+            row()
+                .w_full()
+                .h(24.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(title)
+                        .font(ROW_TITLE)
+                        .color(p.text())
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(
+                    text(format!("#{id}"))
+                        .font(p.tabular(META))
+                        .color(p.faint()),
+                ),
+        );
+    }
+    if ids.len() > CONFIRM_NAMES {
+        let rest = (ids.len() - CONFIRM_NAMES).to_string();
+        list = list.child(
+            text(tf(lang, "confirm.more", &[("n", rest.as_str())]))
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .pt(2.0),
+        );
+    }
+    list
+}
+
+fn confirm_modal(s: &State, confirm: &ConfirmState, p: Paint, lang: Lang) -> El {
     let n = confirm.ids.len().to_string();
     let (title, body, confirm_label, kind) = match confirm.action {
         BulkAction::DeleteForever => (
@@ -580,28 +632,29 @@ fn confirm_modal(confirm: &ConfirmState, p: Paint, lang: Lang) -> El {
             ButtonKind::Primary,
         ),
         BulkAction::Unshare => (
-            t(lang, "bulk.unshare").to_string(),
+            t(lang, "confirm.unshare_title").to_string(),
             tf(lang, "confirm.unshare_body", &[("n", n.as_str())]),
             t(lang, "confirm.unshare_action").to_string(),
             ButtonKind::Primary,
         ),
         BulkAction::Restore => (
-            t(lang, "bulk.restore").to_string(),
+            t(lang, "confirm.restore_title").to_string(),
             tf(lang, "confirm.restore_body", &[("n", n.as_str())]),
-            t(lang, "confirm.action").to_string(),
+            t(lang, "confirm.restore_action").to_string(),
             ButtonKind::Primary,
         ),
         BulkAction::Share => (
-            t(lang, "bulk.share").to_string(),
+            t(lang, "confirm.share_title").to_string(),
             tf(lang, "confirm.share_body", &[("n", n.as_str())]),
-            t(lang, "confirm.action").to_string(),
+            t(lang, "confirm.share_action").to_string(),
             ButtonKind::Primary,
         ),
     };
 
-    sheet(p, "modal-confirm", 420.0)
+    sheet(p, "modal-confirm", 440.0)
         .child(header(p, lang, &title, None, false))
         .child(text(body).font(CONFIRM_BODY).color(p.muted()).wrap())
+        .child(affected_list(s, &confirm.ids, p, lang))
         .child(
             row()
                 .w_full()
@@ -633,7 +686,102 @@ fn edit_title_access(s: &mut State) -> Option<&mut TextEdit> {
     }
 }
 
+/// One "before / after" line in the edit dialog's last look.
+fn change_row(p: Paint, label: &str, value: &str, strong: bool) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(text(label.to_string()).font(LABEL).color(p.muted()).w(64.0))
+        .child(
+            text(value.to_string())
+                .font(if strong { STRONG } else { ROW_TITLE })
+                .color(if strong { p.text() } else { p.muted() })
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+fn edit_confirm_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
+    let new_title = edit.title.text.trim().to_string();
+    let save_label = t(
+        lang,
+        if edit.busy {
+            "edit.saving"
+        } else {
+            "edit.confirm_action"
+        },
+    );
+    let mut d = sheet(p, "modal-edit", 460.0)
+        .child(header(
+            p,
+            lang,
+            t(lang, "edit.confirm_title"),
+            None,
+            !edit.busy,
+        ))
+        .child(
+            text(t(lang, "edit.confirm_body").to_string())
+                .font(CONFIRM_BODY)
+                .color(p.muted())
+                .wrap(),
+        )
+        .child(
+            col()
+                .key("edit-change")
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .gap(8.0)
+                .radius(p.k.radius.md)
+                .fill(p.k.c.layer_01)
+                .border(p.hair, p.k.c.border_muted)
+                .child(change_row(
+                    p,
+                    t(lang, "edit.before"),
+                    &edit.original_title,
+                    false,
+                ))
+                .child(change_row(p, t(lang, "edit.after"), &new_title, true)),
+        );
+    if let Some(err) = &edit.error {
+        d = d.child(callout(p, "edit-error", err.clone()).role("alert"));
+    }
+    d.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(widgets::button_enabled(
+                p,
+                "edit-back",
+                t(lang, "action.back"),
+                ButtonKind::Ghost,
+                None,
+                !edit.busy,
+                |s: &mut State, tx: &mut Tx| s.edit_back(tx),
+            ))
+            .child(
+                widgets::button_enabled(
+                    p,
+                    "edit-commit",
+                    save_label,
+                    ButtonKind::Primary,
+                    None,
+                    !edit.busy,
+                    |s: &mut State, tx: &mut Tx| s.edit_commit(tx),
+                )
+                .autofocus(),
+            ),
+    )
+}
+
 fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
+    if edit.confirming {
+        return edit_confirm_modal(edit, p, lang);
+    }
     let mut title_input = widgets::field(text_input(&edit.title, FIELD_TEXT), p)
         .key("edit-title-input")
         .label(t(lang, "edit.project_title").to_string())
@@ -675,14 +823,7 @@ fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
         !edit.busy,
         |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
     );
-    let save_label = t(
-        lang,
-        if edit.busy {
-            "edit.saving"
-        } else {
-            "edit.save"
-        },
-    );
+    let save_label = t(lang, "edit.save");
     let save = widgets::button_enabled(
         p,
         "edit-save",
@@ -704,6 +845,158 @@ fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
 }
 
 // ---------------------------------------------------------------------- upload
+
+/// The upload's last look: which files become new projects and which replace an existing
+/// project on Scratch, before anything is sent.
+fn upload_review(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
+    let ready: Vec<&crate::app::UploadCandidate> = up
+        .candidates
+        .iter()
+        .filter(|c| c.selected && c.error.is_none() && c.bytes.is_some())
+        .collect();
+    let creates: Vec<&crate::app::UploadCandidate> = ready
+        .iter()
+        .copied()
+        .filter(|c| c.target == UploadTarget::New)
+        .collect();
+    let replaces: Vec<(&crate::app::UploadCandidate, u64)> = ready
+        .iter()
+        .filter_map(|c| match c.target {
+            UploadTarget::Update(id) => Some((*c, id)),
+            UploadTarget::New => None,
+        })
+        .collect();
+    let n = ready.len().to_string();
+
+    let group = |key: &str, heading: String, rows: Vec<(String, String)>| -> El {
+        let mut list = col()
+            .key(key.to_string())
+            .w_full()
+            .px(12.0)
+            .py(8.0)
+            .gap(2.0)
+            .radius(p.k.radius.md)
+            .fill(p.k.c.layer_01)
+            .border(p.hair, p.k.c.border_muted);
+        let total = rows.len();
+        for (title, meta) in rows.into_iter().take(CONFIRM_NAMES) {
+            list = list.child(
+                row()
+                    .w_full()
+                    .h(24.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(title)
+                            .font(ROW_TITLE)
+                            .color(p.text())
+                            .grow(1.0)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        text(meta)
+                            .font(p.tabular(META))
+                            .color(p.faint())
+                            .shrink()
+                            .truncate(),
+                    ),
+            );
+        }
+        if total > CONFIRM_NAMES {
+            let rest = (total - CONFIRM_NAMES).to_string();
+            list = list.child(
+                text(tf(lang, "confirm.more", &[("n", rest.as_str())]))
+                    .font(DESCRIPTION)
+                    .color(p.muted())
+                    .pt(2.0),
+            );
+        }
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text(heading).font(LABEL).color(p.muted()))
+            .child(list)
+    };
+
+    let mut body = col().key("upload-review").w_full().gap(14.0).child(
+        text(tf(lang, "upload.review_body", &[("n", n.as_str())]))
+            .font(CONFIRM_BODY)
+            .color(p.muted())
+            .wrap(),
+    );
+    if !creates.is_empty() {
+        let count = creates.len().to_string();
+        body = body.child(group(
+            "upload-review-new",
+            tf(lang, "upload.review_new", &[("n", count.as_str())]),
+            creates
+                .iter()
+                .map(|c| (c.title.clone(), c.source_name.clone()))
+                .collect(),
+        ));
+    }
+    if !replaces.is_empty() {
+        let count = replaces.len().to_string();
+        body = body
+            .child(group(
+                "upload-review-replace",
+                tf(lang, "upload.review_replace", &[("n", count.as_str())]),
+                replaces
+                    .iter()
+                    .map(|(c, id)| {
+                        let current = s
+                            .find_project(*id)
+                            .map(|p| p.title.clone())
+                            .unwrap_or_else(|| c.title.clone());
+                        (current, format!("#{id}"))
+                    })
+                    .collect(),
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(rune::icon(ic::WARNING, 14.0).color(p.warning()))
+                    .child(
+                        text(t(lang, "upload.review_replace_note").to_string())
+                            .font(DESCRIPTION)
+                            .color(p.warning())
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            );
+    }
+
+    body.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(widgets::button(
+                p,
+                "upload-review-back",
+                t(lang, "action.back"),
+                ButtonKind::Ghost,
+                None,
+                |s: &mut State, tx: &mut Tx| s.upload_review_back(tx),
+            ))
+            .child(
+                widgets::button(
+                    p,
+                    "upload-start",
+                    tf(lang, "upload.review_action", &[("n", n.as_str())]),
+                    ButtonKind::Primary,
+                    Some(ic::UPLOAD),
+                    |s: &mut State, tx: &mut Tx| s.upload_start(tx),
+                )
+                .autofocus(),
+            ),
+    )
+}
 
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
@@ -825,6 +1118,10 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                 None,
                 |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
             )));
+        }
+
+        UploadPhase::Ready if up.confirming => {
+            d = d.child(upload_review(s, up, p, lang));
         }
 
         UploadPhase::Ready => {
@@ -1057,7 +1354,7 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                 ButtonKind::Primary,
                 None,
                 selected_count > 0,
-                |s: &mut State, tx: &mut Tx| s.upload_start(tx),
+                |s: &mut State, tx: &mut Tx| s.upload_review(tx),
             );
 
             d = d.child(

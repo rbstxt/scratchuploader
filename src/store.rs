@@ -273,6 +273,7 @@ mod tests {
             lang: crate::model::Lang::En,
             theme: crate::model::ThemePref::Dark,
             last_account: Some("alice".into()),
+            view: crate::model::ViewMode::List,
         };
         store.save_settings(&s).unwrap();
         assert_eq!(store.load_settings(), s);

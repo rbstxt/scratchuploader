@@ -30,6 +30,18 @@ pub struct Settings {
     pub lang: Lang,
     pub theme: ThemePref,
     pub last_account: Option<String>,
+    pub view: ViewMode,
+}
+
+/// How the project list lays its items out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    /// Thumbnail cards in as many columns as fit.
+    #[default]
+    Grid,
+    /// One compact row per project, with columns.
+    List,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +113,39 @@ pub enum SortKey {
     Views,
 }
 
+/// Every sort key, in menu order.
+pub const SORT_KEYS: [SortKey; 4] = [
+    SortKey::Modified,
+    SortKey::Title,
+    SortKey::Id,
+    SortKey::Views,
+];
+
 impl SortKey {
+    /// A stable id for menus.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Title => "title",
+            Self::Id => "id",
+            Self::Views => "views",
+        }
+    }
+
+    /// The i18n key naming a direction for this key in plain words ("newest first").
+    pub fn dir_label_key(self, asc: bool) -> &'static str {
+        match (self, asc) {
+            (Self::Modified, false) => "sort.dir.newest",
+            (Self::Modified, true) => "sort.dir.oldest",
+            (Self::Title, true) => "sort.dir.az",
+            (Self::Title, false) => "sort.dir.za",
+            (Self::Id, true) => "sort.dir.small",
+            (Self::Id, false) => "sort.dir.large",
+            (Self::Views, false) => "sort.dir.most",
+            (Self::Views, true) => "sort.dir.least",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Modified => Self::Title,
@@ -397,18 +441,26 @@ pub struct HistoryFile {
     pub entries: Vec<HistoryEntry>,
 }
 
-/// Format an ISO-8601 UTC timestamp for compact UI display: "2026-12-15 14:03".
+/// Format a timestamp for compact UI display in the computer's own time zone:
+/// "2026-12-15 23:03". Anything that isn't a timestamp comes back unchanged.
 pub fn format_iso_short(iso: &str) -> String {
-    let bytes = iso.as_bytes();
-    if bytes.len() >= 16
-        && bytes.is_ascii()
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && (bytes[10] == b'T' || bytes[10] == b' ')
-    {
-        format!("{} {}", &iso[0..10], &iso[11..16])
-    } else {
-        iso.to_string()
+    match parse_iso_to_ms(iso).and_then(chrono::DateTime::from_timestamp_millis) {
+        Some(utc) => utc
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        None => iso.to_string(),
+    }
+}
+
+/// The date part of [`format_iso_short`]: "2026-12-15".
+pub fn format_iso_date(iso: &str) -> String {
+    match parse_iso_to_ms(iso).and_then(chrono::DateTime::from_timestamp_millis) {
+        Some(utc) => utc
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => iso.to_string(),
     }
 }
 
@@ -431,16 +483,30 @@ pub fn relative_time(iso: &str, now_ms: i64, lang: Lang) -> String {
             if days < 30 {
                 crate::i18n::t(lang, "time.days_ago").replace("{n}", &days.to_string())
             } else {
-                format_iso_short(iso)
+                format_iso_date(iso)
             }
         }
     }
 }
 
-/// Parse "YYYY-MM-DDTHH:MM:SS(.fff)Z" without pulling a date parser into the model.
+/// Parse a timestamp into Unix milliseconds. Accepts RFC 3339 ("2026-12-15T14:03:22.123Z")
+/// and the zone-less form Scratch's project lists send ("2026-10-05T20:18:35", with a `T` or a
+/// space), which is UTC.
 pub fn parse_iso_to_ms(iso: &str) -> Option<i64> {
-    let d = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
-    Some(d.timestamp_millis())
+    let iso = iso.trim();
+    if let Ok(d) = chrono::DateTime::parse_from_rfc3339(iso) {
+        return Some(d.timestamp_millis());
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(n) = chrono::NaiveDateTime::parse_from_str(iso, fmt) {
+            return Some(n.and_utc().timestamp_millis());
+        }
+    }
+    None
 }
 
 pub fn now_iso() -> String {
@@ -562,15 +628,26 @@ mod tests {
 
     #[test]
     fn iso_short_format() {
-        assert_eq!(
-            format_iso_short("2026-12-15T14:03:22.123Z"),
-            "2026-12-15 14:03"
-        );
+        let local = |ms: i64| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        };
+        let ms = parse_iso_to_ms("2026-12-15T14:03:22.123Z").unwrap();
+        assert_eq!(format_iso_short("2026-12-15T14:03:22.123Z"), local(ms));
+        // Scratch's own lists leave the zone off; those times are UTC too.
+        assert_eq!(parse_iso_to_ms("2026-12-15T14:03:22"), Some(ms - 123));
+        assert_eq!(parse_iso_to_ms("2026-12-15 14:03:22"), Some(ms - 123));
+        assert_eq!(format_iso_short("2026-12-15T14:03:22"), local(ms));
         assert_eq!(format_iso_short("n/a"), "n/a");
         assert_eq!(
             format_iso_short("あいうえおかきくけこ"),
             "あいうえおかきくけこ"
         );
+        assert_eq!(format_iso_date("n/a"), "n/a");
+        assert_eq!(format_iso_date("2026-12-15T14:03:22").len(), 10);
     }
 
     #[test]
