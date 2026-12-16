@@ -18,6 +18,8 @@ UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒
 - **作品一覧**: 「すべて / 共有 / 非共有 / ゴミ箱」を切り替え。Hex/OpenCode 風のリスト＋詳細ビュー（サムネイル・タイトル・状態タグ・ID・更新日時、右側に詳細・統計・操作）で表示します。サムネイルがない作品には、作品 ID から安定して決まる低彩度のプレースホルダーアート（グラデーション＋グリフ）を表示します。
 - **選択・検索・並び替え**: チェックボックスによる複数選択と「すべて選択」（⌘/Ctrl+A、一部選択時は mixed / indeterminate 表示）、一覧のすぐ上にあるタイトル・ID の検索、ドロップダウンから選ぶ並び替え（更新日時 / タイトル / ID / 閲覧数、昇順・降順）、リスト表示では列見出しをクリックしても並び替えできます。
 - **並列リクエスト**: Scratch へのリクエストはアプリ全体で 1 秒 200 件までにそろえ、その範囲で並列に送ります。作品一覧は 10 ページずつ同時に読み込み、ダウンロードではアセットを同時 64 本、ZIP エクスポートでは 12 作品を同時に取得し、作品どうしで同じアセットは 1 回だけ取りに行きます。429 が返ったら全リクエストをまとめて待たせ、1 秒から倍々に延ばしながら再送します（Scratch の CDN は常に `Retry-After: 0` を返すため、0 は無視します）。5xx や接続エラーは、繰り返しても安全なリクエスト（GET / PUT / アセット送信）だけ指数バックオフで再試行します。まとめてアップロードするときも、作品どうしで同じアセットは 1 回だけ送ります。
+- **どの時代の作品でも保存**: [sc-dlp](https://github.com/rbstxt/sc-dlp) と同じく、Scratch 3.0 の作品は `.sb3`、2.0 の作品は `.sb2`（ファイル番号を振り直して）、1.4 の作品は `.sb` で保存します。手で編集された作品で厳密な JSON として読めない `project.json`（対になっていないサロゲート、`\b` のエスケープ、`Infinity` など）も、中身を書き換えずにそのまま保存します。プロジェクトサーバーが `project.json` だけの ZIP を返す作品は足りない画像や音を取り足し、トークンが拒否されたら取り直し、壊れて届いた画像や音は取り直します。Scratch にもう残っていない画像や音は、作品ごと失敗にはせず、件数を知らせて保存します。yukku さんと nembence さんの共有作品 528 本（1.4 が 1 本、2.0 が 22 本）すべてで確認しています。
+- **URL から保存**: サイドバーの「URL から保存」に作品の URL か ID を貼ると、ほかの人の共有作品も保存できます。空白で区切って複数入れると、ひとつの ZIP にまとめます。
 - **一括 ZIP エクスポート**: 選択した作品を `<ID>_<タイトル>.sb3` と `meta.json` にまとめて ZIP で書き出します。個別の `.sb3` ダウンロードにも対応。
 - **一括アップロード**: ZIP または個別の `.sb3` をアップロード。ドラッグ＆ドロップ対応。エクスポートした ZIP の `meta.json` にある ID を見て「新規作成」か「既存を更新」を選べます。上書き前に対象一覧を確認でき、タイトル重複も警告します。
 - **処理キュー**: ZIP エクスポート、`.sb3` のダウンロード、アップロードはキューに積まれ、ウィンドウ右下のパネルで進み具合を確認できます。ダウンロードとアップロードは別々の列で 1 件ずつ順に進み、その間も一覧の閲覧や共有などほかの操作はそのまま続けられます。待機中の処理は取り消せ、実行中の処理もキャンセルできます（送信途中の 1 リクエストだけは最後まで送り、Scratch 側に作品が中途半端に残らないようにしています）。アップロードを終えた処理からは作品ごとの結果を開き、失敗した分だけ送り直せます。
@@ -53,7 +55,7 @@ macOS 版は公証（notarize）していないため、初回は右クリック
 | **ライト: エクスプローラー＋詳細** | **ライト: 一覧** |
 | ![ライト: エクスプローラー＋詳細](docs/screenshots/selected.png) | ![ライト: 一覧](docs/screenshots/explorer.png) |
 
-利用できるシーン（ライト・22 シーン）: `login`, `gate`, `explorer`, `selected`, `list`, `sort-menu`, `trash`, `confirm-delete`, `confirm-share`, `upload`, `upload-done`, `jobs`, `jobs-collapsed`, `accounts`, `history`, `settings`, `edit`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
+利用できるシーン（ライト・23 シーン）: `login`, `gate`, `explorer`, `selected`, `list`, `sort-menu`, `trash`, `confirm-delete`, `confirm-share`, `upload`, `upload-done`, `jobs`, `jobs-collapsed`, `accounts`, `history`, `settings`, `edit`, `from-url`, `offline`, `empty`, `search-empty`, `auth-error`, `toast`
 
 ダークテーマのバリアント（8 シーン）: `login-dark`, `explorer-dark`, `selected-dark`, `upload-dark`, `upload-done-dark`, `jobs-dark`, `accounts-dark`, `toast-dark`
 
@@ -113,11 +115,13 @@ CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `
 
 `.github/workflows/release.yml` は `main` へのプッシュごとにテストを通したうえで macOS / Windows / Linux 向けにリリースビルドし、GitHub Release を作成します。タグは `v<Cargo.toml のバージョン>-build.<実行番号>`（例: `v0.1.0-build.12`）です。
 
-Snapshots ジョブ（Ubuntu）では、ソフトウェア Vulkan の Lavapipe（`mesa-vulkan-drivers` + `libvulkan1`、`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）を使って、18 シーンを `--theme light --scale 2 --settle`、8 シーンのダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
+`.github/workflows/real-downloads.yml` は、指定したユーザーの共有作品をすべて本物のサーバーからダウンロードし、失敗・欠けた素材・読めないファイルを一覧にします（Actions から手動で実行でき、`claude/` ブランチでダウンロード処理を変えたときにも動きます）。手元では `cargo run -p scapi --release --example download_user -- OUT_DIR USER...` で同じことができます。
+
+Snapshots ジョブ（Ubuntu）では、ソフトウェア Vulkan の Lavapipe（`mesa-vulkan-drivers` + `libvulkan1`、`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）を使って、21 シーンを `--theme light --scale 2 --settle`、8 シーンのダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
 
 ## 既知の制限と注意
 
-- **Scratch 2.0 の作品**: 書き出しは Scratch 3.0 形式（`targets` を持つ project.json）の作品のみ対応です。2.0 時代のまま保存されていない作品は、Scratch で一度開いて保存してから書き出してください。
+- **Scratch 2.0 / 1.4 の作品のアップロード**: 保存はできますが、アップロードできるのは Scratch 3.0 の `.sb3` だけです。
 - **完全削除は best-effort**: Scratch の旧 Web エンドポイントを利用しているため、サーバー側のポリシー変更により失敗または無視されることがあります。
 - **実アカウントでのテスト**: 実アカウントを使った認証付きの手動テストは未実施です。CI は `wiremock` によるリクエスト形状の検証、ユニットテスト、ヘッドレス描画までを対象としています。
 - **トースト表示**: モーダル表示中にトーストが重なる場合があります（軽微な表示上の問題）。
