@@ -25,6 +25,16 @@ UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒
 - **表示設定**: 日本語 / English の UI 切り替え、ライト / ダーク / システム外観（既定はシステム追従）。
 - **キーボードショートカット**: ⌘/Ctrl+F 検索、⌘/Ctrl+R 更新、⌘/Ctrl+O アップロード、⌘/Ctrl+E 選択を ZIP エクスポート、⌘/Ctrl+A すべて選択、⌫ ゴミ箱へ、Esc 選択解除（選択がなければ検索をクリア）。一覧は ↑↓ で移動、Home/End で先頭・末尾、Space で選択の切り替え、Shift+↑↓ や Shift+クリックで範囲選択、⌘/Ctrl+クリックで個別に追加できます。
 
+## ダウンロード
+
+[Releases](https://github.com/rbstxt/scratchuploader/releases/latest) に、`main` へのプッシュごとに自動でビルドしたアプリを置いています。
+
+- **macOS (Apple silicon):** `ScratchUploader-macos-arm64.zip`
+- **Windows (x64):** `ScratchUploader-windows-x64.zip`
+- **Linux (x64):** `ScratchUploader-linux-x64.tar.gz`
+
+macOS 版は公証（notarize）していないため、初回は右クリックから「開く」を選ぶか、`xattr -dr com.apple.quarantine ScratchUploader.app` を実行してください。
+
 ## スクリーンショット
 
 以下は CI 上でデモデータを使ってヘッドレスレンダリングしたシーンスナップショットです（実際のウィンドウのスクリーンショットではありません）。
@@ -97,6 +107,8 @@ cargo test --workspace
 
 CI で検証（GitHub Actions）: `.github/workflows/ci.yml` が Ubuntu 上で `scapi` クレートとワークスペース全体のテストを実行し（解決済みの `Cargo.lock` を成果物としてアップロード）、macOS / Windows 上で `cargo check --workspace --all-targets` を実行します。
 
+`.github/workflows/release.yml` は `main` へのプッシュごとにテストを通したうえで macOS / Windows / Linux 向けにリリースビルドし、GitHub Release を作成します。タグは `v<Cargo.toml のバージョン>-build.<実行番号>`（例: `v0.1.0-build.12`）です。
+
 Snapshots ジョブ（Ubuntu）では、ソフトウェア Vulkan の Lavapipe（`mesa-vulkan-drivers` + `libvulkan1`、`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）を使って、18 シーンを `--theme light --scale 2 --settle`、8 シーンのダークバリアントを `--theme dark --scale 2 --settle` でヘッドレスレンダリングし、`scratchuploader-snapshots` アーティファクトとして PNG をアップロードします。
 
 ## 既知の制限と注意
@@ -160,4 +172,4 @@ scratchuploader/
 
 The Scratch API client lives in `crates/scapi`, a Rust port of [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi). Passwords are used once to obtain a session ID and are never stored; only the session ID is kept in the OS credential store. Data and caches are plain JSON/image files in the app directories (`com.scratchuploader.app`).
 
-Build with `cargo run` (first build is heavy because Rune is pinned to git revision `21b8b993dd96148fcda3d74081eb30c9cf01a5e6`; `Cargo.lock` is resolved to it; see the Japanese sections above for snapshot and test commands). CI renders 18 light and 8 dark headless snapshots on Ubuntu with software Vulkan (Lavapipe: `mesa-vulkan-drivers` + `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`) and uploads them as the `scratchuploader-snapshots` artifact; the test job also uploads the resolved `Cargo.lock`. Permanent deletion is best-effort against Scratch's old web endpoint, live authenticated tests require a real Scratch account, and Scratch may require captcha/login verification on some networks. This project is not affiliated with Scratch or the Scratch Team and is provided as-is under the MIT license. Credits to Anomaly (Hex, OpenCode / OpenCode brand, Rune with `rune-kit` and `rune-theme-opencode`, all MIT), kakeruzoku (scapi, MIT), and the Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1).
+Build with `cargo run` (first build is heavy because Rune is pinned to git revision `21b8b993dd96148fcda3d74081eb30c9cf01a5e6`; `Cargo.lock` is resolved to it; see the Japanese sections above for snapshot and test commands). CI renders 18 light and 8 dark headless snapshots on Ubuntu with software Vulkan (Lavapipe: `mesa-vulkan-drivers` + `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`) and uploads them as the `scratchuploader-snapshots` artifact; the test job also uploads the resolved `Cargo.lock`. Permanent deletion is best-effort against Scratch's old web endpoint, live authenticated tests require a real Scratch account, and Scratch may require captcha/login verification on some networks. Prebuilt macOS, Windows and Linux builds are published to GitHub Releases on every push to `main` (tag `v<version>-build.<run>`). This project is not affiliated with Scratch or the Scratch Team and is provided as-is under the MIT license. Credits to Anomaly (Hex, OpenCode / OpenCode brand, Rune with `rune-kit` and `rune-theme-opencode`, all MIT), kakeruzoku (scapi, MIT), and the Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1).
