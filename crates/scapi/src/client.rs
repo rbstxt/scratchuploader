@@ -1,6 +1,6 @@
 //! Async Scratch API client.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use reqwest::header::{
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::cancel::CancelToken;
 use crate::error::{Result, ScapiError};
@@ -30,16 +31,55 @@ const LIST_MAX_PAGES: u32 = 500;
 const DEFAULT_MAX_RETRIES: u32 = 4;
 /// The first wait before trying again; it doubles with each attempt.
 const RETRY_BASE: Duration = Duration::from_millis(500);
-/// The longest a `Retry-After` header is allowed to hold every request back.
+/// The longest a 429 holds every request back.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// The first pause after a 429; it doubles with each 429 in a row.
+const RATE_LIMIT_BASE: Duration = Duration::from_secs(1);
+/// 429s get this many tries more than other failures, since waiting is all they need.
+const EXTRA_RATE_LIMIT_RETRIES: u32 = 2;
 
-/// The shortest gap between two project creations. Scratch rate-limits creating projects far
-/// harder than anything else, so creations go one at a time with room between them.
-const CREATE_MIN_GAP: Duration = Duration::from_secs(3);
-/// The longest the gap between creations grows to after repeated 429s.
-const CREATE_MAX_GAP: Duration = Duration::from_secs(120);
-/// How many 429s one creation sits out before giving up.
-const CREATE_MAX_RATE_LIMITS: u32 = 8;
+/// How project creation is paced, measured against the real site in December 2026.
+///
+/// Scratch limits `POST projects.scratch.mit.edu` far harder than anything else, in two layers:
+/// the project server answers 403 (with an empty message, exactly like an expired session) to
+/// the seventh creation in a quick run, and the CDN in front answers 429 once there are more
+/// than about six in a minute. The CDN then refuses every creation for several minutes, and
+/// trying again too early doesn't help. Staying under the limit is much faster than running
+/// into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateLimits {
+    /// The shortest gap between two creations.
+    pub min_gap: Duration,
+    /// The stretch of time `per_window` counts over.
+    pub window: Duration,
+    /// How many creations may go out within `window`.
+    pub per_window: usize,
+    /// How long to stay quiet after a 403 while the session still works.
+    pub refused_wait: Duration,
+    /// How long to stay quiet after a 429. Doubles once if the limit is still closed.
+    pub limited_wait: Duration,
+    /// How many times one creation sits a limit out before giving up.
+    pub max_waits: u32,
+}
+
+impl Default for CreateLimits {
+    fn default() -> Self {
+        Self {
+            min_gap: Duration::from_secs(3),
+            window: Duration::from_secs(62),
+            per_window: 5,
+            refused_wait: Duration::from_secs(75),
+            limited_wait: Duration::from_secs(330),
+            max_waits: 5,
+        }
+    }
+}
+
+/// 403s in a row, each after a wait and with a working session, before a creation counts as
+/// really refused rather than sent too early.
+const CREATE_MAX_REFUSALS: u32 = 3;
+/// Dropped connections or server errors one creation tries again after.
+const CREATE_MAX_DROPS: u32 = 3;
 
 /// Costumes and sounds already fetched, shared between the projects of one export so an asset
 /// several projects use is downloaded once.
@@ -82,6 +122,9 @@ pub struct ScratchClient {
     token: Arc<RwLock<Option<String>>>,
     max_retries: u32,
     asset_cache: Option<AssetCache>,
+    /// Assets already on the asset server, so a batch sends a shared costume once.
+    sent_assets: Arc<Mutex<HashSet<String>>>,
+    create_limits: CreateLimits,
 }
 
 impl Default for ScratchClient {
@@ -93,6 +136,8 @@ impl Default for ScratchClient {
             token: Arc::new(RwLock::new(None)),
             max_retries: DEFAULT_MAX_RETRIES,
             asset_cache: None,
+            sent_assets: Arc::default(),
+            create_limits: CreateLimits::default(),
         }
     }
 }
@@ -112,6 +157,8 @@ impl ScratchClient {
             token: Arc::new(RwLock::new(None)),
             max_retries: DEFAULT_MAX_RETRIES,
             asset_cache: None,
+            sent_assets: Arc::default(),
+            create_limits: CreateLimits::default(),
         })
     }
 
@@ -135,12 +182,20 @@ impl ScratchClient {
             token: Arc::new(RwLock::new(token)),
             max_retries: DEFAULT_MAX_RETRIES,
             asset_cache: None,
+            sent_assets: Arc::default(),
+            create_limits: CreateLimits::default(),
         })
     }
 
     /// Sets how many times a request is tried again after a 429, a 5xx or a network error.
     pub fn with_max_retries(mut self, retries: u32) -> Self {
         self.max_retries = retries;
+        self
+    }
+
+    /// Replaces how project creation is paced.
+    pub fn with_create_limits(mut self, limits: CreateLimits) -> Self {
+        self.create_limits = limits;
         self
     }
 
@@ -154,63 +209,58 @@ impl ScratchClient {
     /// Sends one request through the shared rate limiter, trying again on 429s, server errors
     /// and dropped connections.
     ///
-    /// A 429 pauses every request in the process (for `Retry-After` when Scratch gives one).
-    /// Requests that aren't safe to repeat (POSTs) are only retried after a 429, which Scratch
-    /// sends before doing anything.
+    /// A 429 pauses every request in the process, longer each time. Requests that aren't safe
+    /// to repeat (POSTs) are only retried after a 429, which Scratch sends before doing
+    /// anything, or when the connection was never made.
     async fn send(&self, request: RequestBuilder) -> Result<Response> {
-        self.send_with(request, self.max_retries, true).await
-    }
-
-    /// [`send`](Self::send) with its own retry count. With `back_off_all` false, a 429 is
-    /// handed back to the caller at once without slowing other requests down.
-    async fn send_with(
-        &self,
-        request: RequestBuilder,
-        max_retries: u32,
-        back_off_all: bool,
-    ) -> Result<Response> {
-        let limiter = RateLimiter::global();
         let repeatable = request
             .try_clone()
             .and_then(|r| r.build().ok())
-            .map(|r| matches!(r.method().as_str(), "GET" | "HEAD" | "PUT" | "DELETE"))
-            .unwrap_or(false);
+            .is_some_and(|r| matches!(r.method().as_str(), "GET" | "HEAD" | "PUT" | "DELETE"));
+        self.send_with(request, repeatable).await
+    }
+
+    /// [`send`](Self::send) for a request the caller knows is (or isn't) safe to repeat.
+    async fn send_with(&self, request: RequestBuilder, repeatable: bool) -> Result<Response> {
+        let limiter = RateLimiter::global();
+        let max_rate_limits = match self.max_retries {
+            0 => 0,
+            n => n + EXTRA_RATE_LIMIT_RETRIES,
+        };
         let mut attempt = 0u32;
+        let mut rate_limits = 0u32;
         let mut pending = Some(request);
         loop {
             let current = pending.take().expect("a request is always pending");
             let spare = current.try_clone();
-            let result = {
-                let _slot = limiter.acquire().await;
-                current.send().await
+            let result = self.send_once(current).await;
+            let retry = match &result {
+                Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    limiter.back_off(rate_limit_pause(retry_after(response), rate_limits));
+                    rate_limits += 1;
+                    rate_limits <= max_rate_limits
+                }
+                Ok(response) => repeatable && is_transient(response.status()),
+                Err(err) => err.is_connect() || (repeatable && is_dropped(err)),
             };
-            let wait = match &result {
-                Ok(response)
-                    if back_off_all && response.status() == StatusCode::TOO_MANY_REQUESTS =>
-                {
-                    let pause = retry_after(response).unwrap_or_else(|| backoff(attempt));
-                    limiter.back_off(pause);
-                    Some(Duration::ZERO)
-                }
-                Ok(response) if repeatable && is_transient(response.status()) => {
-                    Some(backoff(attempt))
-                }
-                Err(err) if repeatable && (err.is_timeout() || err.is_connect()) => {
-                    Some(backoff(attempt))
-                }
-                _ => None,
-            };
-            match (wait, spare) {
-                (Some(wait), Some(spare)) if attempt < max_retries => {
+            let limited = matches!(&result, Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS);
+            match spare {
+                // The shared limiter already holds the next try back.
+                Some(spare) if retry && limited => pending = Some(spare),
+                Some(spare) if retry && attempt < self.max_retries => {
+                    tokio::time::sleep(backoff(attempt)).await;
                     attempt += 1;
-                    if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
-                    }
                     pending = Some(spare);
                 }
                 _ => return result.map_err(network_error),
             }
         }
+    }
+
+    /// Sends a request exactly once, taking its turn in the shared rate limiter.
+    async fn send_once(&self, request: RequestBuilder) -> reqwest::Result<Response> {
+        let _slot = RateLimiter::global().acquire().await;
+        request.send().await
     }
 
     /// Returns the endpoints the client is configured to use.
@@ -329,13 +379,43 @@ impl ScratchClient {
         if !status.is_success() {
             return Err(status_error(status, &body));
         }
-        let value: Value = serde_json::from_str(&body)
-            .map_err(|_| ScapiError::InvalidSession("session response is not valid JSON".into()))?;
+        let value: Value = serde_json::from_str(&body).map_err(|_| {
+            ScapiError::InvalidResponse("session response is not valid JSON".into())
+        })?;
         let info = SessionInfo::from_json(&value)?;
         if let Some(token) = info.token.clone() {
             self.set_token(Some(token));
         }
         Ok(info)
+    }
+
+    /// Asks Scratch whether this client's session still works. `None` means it couldn't be
+    /// told (no connection, rate limited, server error), which is no reason to sign out.
+    pub async fn session_alive(&self) -> Option<bool> {
+        match self.session_info().await {
+            Ok(_) => Some(true),
+            Err(err) if err.is_auth_error() => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// Settles what a 401 or 403 really means by asking `GET /session/`.
+    ///
+    /// Scratch answers an expired session and an account that is going too fast with the very
+    /// same empty 403, so only `/session/` can tell them apart. Returns
+    /// [`ScapiError::Unauthorized`] when the session is really gone and
+    /// [`ScapiError::Forbidden`] otherwise. Other errors come back unchanged.
+    pub async fn check_auth_error(&self, err: ScapiError) -> ScapiError {
+        let (ScapiError::Unauthorized(message)
+        | ScapiError::InvalidSession(message)
+        | ScapiError::Forbidden(message)) = &err
+        else {
+            return err;
+        };
+        match self.session_alive().await {
+            Some(false) => ScapiError::Unauthorized(message.clone()),
+            _ => ScapiError::Forbidden(message.clone()),
+        }
     }
 
     /// Lists one page of the authenticated user's projects.
@@ -527,12 +607,14 @@ impl ScratchClient {
             )));
         }
         let url = format!("{}/{}", self.endpoints.assets.trim_end_matches('/'), md5ext);
+        // Named after its own contents, so sending it twice does no harm.
         let response = self
-            .send(
+            .send_with(
                 self.http
                     .post(&url)
                     .headers(self.headers(true, None))
                     .body(data.to_vec()),
+                true,
             )
             .await?;
         let response = check_response(response).await?;
@@ -545,6 +627,10 @@ impl ScratchClient {
                 "asset upload for {md5ext} returned status {status}"
             )));
         }
+        self.sent_assets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(md5ext.to_string());
         Ok(())
     }
 
@@ -577,11 +663,18 @@ impl ScratchClient {
         sb3::pack_sb3(&project_json, &assets)
     }
 
-    /// Uploads every asset of an unpacked project to the asset server.
+    /// Uploads every asset of an unpacked project to the asset server, skipping those this
+    /// client (or a clone of it) already sent for another project.
     async fn upload_assets(&self, unpacked: &UnpackedSb3) -> Result<()> {
+        let sent = self
+            .sent_assets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let jobs: Vec<(String, Vec<u8>)> = unpacked
             .assets
             .iter()
+            .filter(|(name, _)| !sent.contains(*name))
             .map(|(name, data)| (name.clone(), data.clone()))
             .collect();
         self.run_asset_jobs(jobs, |client, (name, data)| async move {
@@ -682,11 +775,14 @@ impl ScratchClient {
 
     /// [`create_project`](Self::create_project) paced for Scratch's strict creation limit.
     ///
-    /// Creations across the whole process go one at a time, at least a few seconds apart. A
-    /// 429 waits (for `Retry-After` when given, otherwise longer each time), widens the gap for
-    /// later creations, and tries again; `on_wait` hears each wait so the UI can show it.
-    /// `cancel` stops the asset uploads and any wait, but never a creation request already
-    /// sent, so a cancel can't leave a project created without anyone knowing.
+    /// Creations across the whole process go one at a time and stay within
+    /// [`CreateLimits`]. When Scratch refuses one anyway, with a 429 or with a 403 while the
+    /// session still works, nothing is sent until the limit has had time to lift; `on_wait`
+    /// hears each wait so the UI can show it. `cancel` stops the asset uploads and any wait,
+    /// but never a creation request already sent, so a cancel can't leave a project created
+    /// without anyone knowing.
+    ///
+    /// Returns [`ScapiError::Unauthorized`] only when the session is really gone.
     pub async fn create_project_with(
         &self,
         title: &str,
@@ -699,6 +795,7 @@ impl ScratchClient {
             .run(self.upload_assets(&unpacked))
             .await
             .ok_or(ScapiError::Cancelled)??;
+        let project_json = unpacked.project_json();
         let url = format!(
             "{}/?is_remix=0&title={}",
             self.endpoints.projects.trim_end_matches('/'),
@@ -709,9 +806,19 @@ impl ScratchClient {
             .run(gate.turn.lock())
             .await
             .ok_or(ScapiError::Cancelled)?;
-        let mut rate_limits = 0u32;
-        let response = loop {
-            let wait = gate.wait_needed();
+        // Project ids only ever grow, so after a dropped connection anything newer than this
+        // with the same title is the project that request made.
+        let newest = match gate.newest_id() {
+            Some(id) => Some(id),
+            None => cancel
+                .run(self.newest_unshared_id())
+                .await
+                .ok_or(ScapiError::Cancelled)?,
+        };
+        let limits = &self.create_limits;
+        let (mut waits, mut refusals, mut drops) = (0u32, 0u32, 0u32);
+        loop {
+            let wait = gate.wait_needed(limits);
             if !wait.is_zero() {
                 on_wait(wait);
                 cancel
@@ -722,49 +829,96 @@ impl ScratchClient {
             if cancel.is_cancelled() {
                 return Err(ScapiError::Cancelled);
             }
-            let response = self
-                .send_with(
+            let result = self
+                .send_once(
                     self.http
                         .post(&url)
                         .headers(self.headers(true, None))
                         .header(CONTENT_TYPE, "application/json")
-                        .body(unpacked.project_json()),
-                    0,
-                    false,
+                        .body(project_json.clone()),
                 )
                 .await;
             gate.sent();
-            match response {
-                Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS => {
-                    rate_limits += 1;
-                    let asked = retry_after(&r);
-                    gate.rate_limited(asked, rate_limits);
-                    if rate_limits > CREATE_MAX_RATE_LIMITS {
-                        break check_response(r).await;
+            let err = match result {
+                Ok(response) if response.status().is_success() => match response.text().await {
+                    Ok(body) => {
+                        let id = created_id(&body)?;
+                        gate.created(id);
+                        return Ok(id);
+                    }
+                    Err(err) => network_error(err),
+                },
+                Ok(response) => {
+                    let status = response.status();
+                    let asked = retry_after(&response);
+                    let body = response.text().await.unwrap_or_default();
+                    let err = status_error(status, &body);
+                    match status.as_u16() {
+                        429 => {
+                            refusals = 0;
+                            waits += 1;
+                            if waits > limits.max_waits {
+                                return Err(err);
+                            }
+                            let quiet = limits.limited_wait * waits.min(2);
+                            gate.hold(quiet.max(asked.unwrap_or_default()));
+                            continue;
+                        }
+                        401 | 403 => {
+                            let err = self.check_auth_error(err).await;
+                            if err.is_auth_error() {
+                                return Err(err);
+                            }
+                            refusals += 1;
+                            waits += 1;
+                            if refusals >= CREATE_MAX_REFUSALS || waits > limits.max_waits {
+                                return Err(err);
+                            }
+                            gate.hold(limits.refused_wait * refusals);
+                            continue;
+                        }
+                        _ if is_transient(status) => err,
+                        _ => return Err(err),
                     }
                 }
-                Ok(r) => {
-                    gate.succeeded();
-                    break check_response(r).await;
+                Err(err) => network_error(err),
+            };
+            // The answer got lost, so the project may exist: look before making another.
+            drops += 1;
+            tokio::time::sleep(backoff(drops)).await;
+            match self.find_created(title, newest).await {
+                Some(Some(id)) => {
+                    gate.created(id);
+                    return Ok(id);
                 }
-                Err(err) => break Err(err),
+                Some(None) if drops < CREATE_MAX_DROPS => {}
+                // Not there after every try, or no way to tell: never risk a duplicate.
+                _ => return Err(err),
             }
-        };
-        let response = response?;
-        let body = response.text().await.map_err(network_error)?;
-        let value: Value = serde_json::from_str(&body)
-            .map_err(|e| ScapiError::InvalidResponse(format!("invalid create response: {e}")))?;
-        let id = match value.get("content-name") {
-            Some(Value::Number(n)) => n
-                .as_u64()
-                .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)),
-            Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
-            _ => None,
         }
-        .ok_or_else(|| {
-            ScapiError::InvalidResponse("create response missing numeric content-name".into())
-        })?;
-        Ok(id)
+    }
+
+    /// The newest project id on the first page of unshared projects (0 when there are none).
+    async fn newest_unshared_id(&self) -> Option<u64> {
+        let page = self.list_projects_page(ProjectKind::NotShared, 1).await;
+        page.ok()
+            .map(|list| list.iter().map(|p| p.id).max().unwrap_or(0))
+    }
+
+    /// Looks for a project called `title` made after `newest`. The outer `None` means the list
+    /// couldn't be read, so nobody knows.
+    async fn find_created(&self, title: &str, newest: Option<u64>) -> Option<Option<u64>> {
+        let newest = newest?;
+        let page = self
+            .list_projects_page(ProjectKind::NotShared, 1)
+            .await
+            .ok()?;
+        Some(
+            page.iter()
+                .filter(|p| p.id > newest && p.title == title)
+                .map(|p| p.id)
+                .max(),
+        )
     }
 
     /// Updates project metadata fields that are set in the patch.
@@ -959,15 +1113,34 @@ fn new_http_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
+/// Reads the new project's id out of a creation response.
+fn created_id(body: &str) -> Result<u64> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|e| ScapiError::InvalidResponse(format!("invalid create response: {e}")))?;
+    match value.get("content-name") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        ScapiError::InvalidResponse("create response missing numeric content-name".into())
+    })
+}
+
 /// Keeps project creations one at a time and spaced out across the whole process.
 struct CreateGate {
     turn: tokio::sync::Mutex<()>,
     pace: Mutex<CreatePace>,
 }
 
+#[derive(Default)]
 struct CreatePace {
-    gap: Duration,
-    not_before: Option<tokio::time::Instant>,
+    /// When recent creations went out, oldest first.
+    sent: VecDeque<Instant>,
+    /// Nothing goes out before this, after Scratch refused one.
+    hold_until: Option<Instant>,
+    /// The id of the last project created here.
+    newest_id: Option<u64>,
 }
 
 impl CreateGate {
@@ -982,10 +1155,7 @@ impl CreateGate {
             .or_insert_with(|| {
                 Arc::new(CreateGate {
                     turn: tokio::sync::Mutex::new(()),
-                    pace: Mutex::new(CreatePace {
-                        gap: CREATE_MIN_GAP,
-                        not_before: None,
-                    }),
+                    pace: Mutex::default(),
                 })
             })
             .clone()
@@ -996,41 +1166,53 @@ impl CreateGate {
     }
 
     /// How long to wait before the next creation may go out.
-    fn wait_needed(&self) -> Duration {
-        let now = tokio::time::Instant::now();
-        self.pace()
-            .not_before
-            .map(|t| t.saturating_duration_since(now))
-            .unwrap_or(Duration::ZERO)
+    fn wait_needed(&self, limits: &CreateLimits) -> Duration {
+        self.pace().wait_needed(limits, Instant::now())
     }
 
-    /// A creation request just went out; the next one waits at least the current gap.
+    /// A creation request just went out. Refused ones count too.
     fn sent(&self) {
         let mut pace = self.pace();
-        let earliest = tokio::time::Instant::now() + pace.gap;
-        if pace.not_before.is_none_or(|t| t < earliest) {
-            pace.not_before = Some(earliest);
+        pace.sent.push_back(Instant::now());
+        while pace.sent.len() > 64 {
+            pace.sent.pop_front();
         }
     }
 
-    /// Scratch said 429: double the gap and hold the next try back.
-    fn rate_limited(&self, asked: Option<Duration>, count: u32) {
+    /// Scratch refused a creation: send nothing at all for `quiet`.
+    fn hold(&self, quiet: Duration) {
+        let until = Instant::now() + quiet;
         let mut pace = self.pace();
-        pace.gap = (pace.gap * 2).min(CREATE_MAX_GAP);
-        let fallback = (Duration::from_secs(10) * 2u32.saturating_pow(count.saturating_sub(1)))
-            .min(CREATE_MAX_GAP);
-        // Scratch's own Retry-After wins; without one, wait longer with each 429 in a row.
-        let wait = asked.unwrap_or_else(|| fallback.max(pace.gap));
-        let until = tokio::time::Instant::now() + wait;
-        if pace.not_before.is_none_or(|t| t < until) {
-            pace.not_before = Some(until);
+        if pace.hold_until.is_none_or(|t| t < until) {
+            pace.hold_until = Some(until);
         }
     }
 
-    /// A creation went through: ease the gap back toward the minimum.
-    fn succeeded(&self) {
+    fn created(&self, id: u64) {
         let mut pace = self.pace();
-        pace.gap = pace.gap.mul_f32(0.75).max(CREATE_MIN_GAP);
+        pace.newest_id = pace.newest_id.max(Some(id));
+    }
+
+    fn newest_id(&self) -> Option<u64> {
+        self.pace().newest_id
+    }
+}
+
+impl CreatePace {
+    fn wait_needed(&self, limits: &CreateLimits, now: Instant) -> Duration {
+        let after_last = self.sent.back().map(|t| *t + limits.min_gap);
+        // The creation `per_window` back has to leave the window first.
+        let after_window = self
+            .sent
+            .len()
+            .checked_sub(limits.per_window.max(1))
+            .map(|i| self.sent[i] + limits.window);
+        [after_last, after_window, self.hold_until]
+            .into_iter()
+            .flatten()
+            .max()
+            .map(|t| t.saturating_duration_since(now))
+            .unwrap_or(Duration::ZERO)
     }
 }
 
@@ -1049,14 +1231,30 @@ fn backoff(attempt: u32) -> Duration {
     base + Duration::from_millis(u64::from(jitter))
 }
 
-/// The pause a 429 asks for, in whole seconds, capped at [`MAX_RETRY_AFTER`].
+/// A connection that broke or timed out, as opposed to a request that couldn't be built.
+fn is_dropped(err: &reqwest::Error) -> bool {
+    err.is_timeout() || err.is_connect() || err.is_request()
+}
+
+/// The pause a response asks for, in whole seconds.
+///
+/// Scratch's CDN puts `Retry-After: 0` on everything, 200s and 429s alike. Taking that at its
+/// word means hammering a limit that is still closed, so a zero counts as no answer.
 fn retry_after(response: &Response) -> Option<Duration> {
     response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
+/// How long everything waits after the `count`th 429 in a row (from 0).
+fn rate_limit_pause(asked: Option<Duration>, count: u32) -> Duration {
+    (RATE_LIMIT_BASE * 2u32.saturating_pow(count.min(6)))
+        .max(asked.unwrap_or_default())
+        .min(MAX_RETRY_AFTER)
 }
 
 fn network_error(err: reqwest::Error) -> ScapiError {
@@ -1085,6 +1283,10 @@ async fn check_response(response: reqwest::Response) -> Result<reqwest::Response
     let status = response.status();
     if status.is_success() {
         return Ok(response);
+    }
+    // The old site API sends an expired session to the login page instead of a 401.
+    if status.is_redirection() && is_login_redirect(&response) {
+        return Err(ScapiError::Unauthorized("redirected to login".into()));
     }
     let body = response.text().await.unwrap_or_default();
     Err(status_error(status, &body))

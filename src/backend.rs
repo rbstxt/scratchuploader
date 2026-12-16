@@ -529,6 +529,8 @@ impl Backend {
                 }
             }
             if let Some(err) = first_error {
+                // A 403 alone doesn't mean the session is gone; make sure before signing out.
+                let err = client.check_auth_error(err).await;
                 back.send(AppEvent::ProjectsFailed {
                     username,
                     auth: err.is_auth_error(),
@@ -913,7 +915,7 @@ impl Backend {
             };
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
-            let mut auth = false;
+            let mut refused: Option<ScapiError> = None;
             back.send(AppEvent::BulkProgress {
                 username: username.clone(),
                 action,
@@ -945,10 +947,10 @@ impl Backend {
                 match res {
                     Ok(()) => succeeded.push(id),
                     Err(err) => {
-                        if err.is_auth_error() {
-                            auth = true;
-                        }
                         failed.push((id, err.to_string()));
+                        if err.is_auth_error() || matches!(err, ScapiError::Forbidden(_)) {
+                            refused = Some(err);
+                        }
                     }
                 }
                 done += 1;
@@ -959,6 +961,11 @@ impl Backend {
                     total,
                 });
             }
+            // Ask Scratch once whether a refusal means the session is gone.
+            let auth = match refused {
+                Some(err) => client.check_auth_error(err).await.is_auth_error(),
+                None => false,
+            };
             back.send(AppEvent::BulkProgress {
                 username: username.clone(),
                 action,
@@ -1036,7 +1043,9 @@ impl Backend {
                 });
             };
             let mut results = Vec::with_capacity(total);
-            let mut auth_failed = false;
+            // Set once nothing more can go through: the session is gone, or Scratch is still
+            // refusing after every wait. The rest is reported with the same reason.
+            let mut stopped: Option<ScapiError> = None;
             for (i, item) in jobs.into_iter().enumerate() {
                 back.send(AppEvent::JobProgress {
                     job,
@@ -1044,12 +1053,10 @@ impl Backend {
                     total,
                     title: item.title.clone(),
                 });
-                let skip = if auth_failed {
-                    Some(ScapiError::Unauthorized("session expired".to_string()))
-                } else if cancel.is_cancelled() {
+                let skip = if cancel.is_cancelled() {
                     Some(ScapiError::Cancelled)
                 } else {
-                    None
+                    stopped.clone()
                 };
                 if let Some(err) = skip {
                     let auth = err.is_auth_error();
@@ -1082,9 +1089,12 @@ impl Backend {
                         auth: false,
                     }),
                     Err(err) => {
+                        // Scratch answers "too fast" and "signed out" with the same 403, so
+                        // only call it a lost session once `/session/` agrees.
+                        let err = client.check_auth_error(err).await;
                         let is_auth = err.is_auth_error();
-                        if is_auth {
-                            auth_failed = true;
+                        if is_auth || matches!(err, ScapiError::RateLimited(_)) {
+                            stopped = Some(err.clone());
                         }
                         results.push(UploadResult {
                             title: item.title,
@@ -1106,7 +1116,7 @@ impl Backend {
             back.send(AppEvent::UploadFinished {
                 job,
                 results,
-                auth_failed,
+                auth_failed: stopped.is_some_and(|err| err.is_auth_error()),
             });
         });
     }

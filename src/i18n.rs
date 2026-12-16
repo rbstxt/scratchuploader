@@ -181,10 +181,12 @@ fn ja(key: &str) -> &str {
         "upload.will_create" => "新しい作品として作成します",
         "upload.retry_failed" => "失敗した {n} 件をやり直す",
         "upload.err_auth" => "ログインの期限が切れていたため、送れませんでした。",
-        "upload.err_forbidden" => "この作品を更新する権限がありません。",
+        "upload.err_forbidden" => {
+            "Scratch に拒否されました。この作品を変更する権限がないか、アカウントが制限されています。"
+        }
         "upload.err_not_found" => "更新先の作品が見つかりませんでした。",
         "upload.err_rate_limited" => {
-            "短時間に送りすぎたため止められました。少し待ってからやり直してください。"
+            "Scratch の作成制限が解けないため止めました。ログインは有効です。しばらく待ってから「やり直す」を押してください。"
         }
         "upload.err_network" => "Scratch に接続できませんでした。ネットワークを確認してください。",
         "upload.err_project" => "作品ファイルに問題があります: {err}",
@@ -208,6 +210,7 @@ fn ja(key: &str) -> &str {
         "jobs.progress_plain" => "{done}/{total} 件",
         "jobs.downloading" => "ダウンロード中",
         "jobs.rate_wait" => "Scratch の作成制限のため待機中（あと {secs} 秒）",
+        "jobs.rate_wait_min" => "Scratch の作成制限が解けるのを待っています（あと約 {min} 分）",
         "jobs.rate_wait_soon" => "Scratch の作成制限のため待機中（まもなく再開）",
         "jobs.upload_label" => "{n} 件のアップロード",
         "upload.done_cancelled" => "アップロード: {ok} 件を送信、{cancelled} 件をキャンセル",
@@ -472,9 +475,13 @@ fn en(key: &str) -> &str {
         "upload.will_create" => "Will be created as a new project",
         "upload.retry_failed" => "Retry {n} failed",
         "upload.err_auth" => "Your sign-in had expired, so this wasn't sent.",
-        "upload.err_forbidden" => "You don't have permission to update this project.",
+        "upload.err_forbidden" => {
+            "Scratch refused this. You may not own the project, or your account is restricted."
+        }
         "upload.err_not_found" => "The project to update couldn't be found.",
-        "upload.err_rate_limited" => "Scratch asked us to slow down. Wait a moment and try again.",
+        "upload.err_rate_limited" => {
+            "Scratch's project limit didn't lift, so this stopped. You're still signed in; retry later."
+        }
         "upload.err_network" => "Couldn't reach Scratch. Check your connection.",
         "upload.err_project" => "The project file has a problem: {err}",
         "upload.err_too_large" => "The file is too large for Scratch to accept.",
@@ -497,6 +504,7 @@ fn en(key: &str) -> &str {
         "jobs.progress_plain" => "{done}/{total}",
         "jobs.downloading" => "Downloading",
         "jobs.rate_wait" => "Waiting for Scratch's project limit ({secs}s left)",
+        "jobs.rate_wait_min" => "Waiting for Scratch's project limit to lift (about {min} min)",
         "jobs.rate_wait_soon" => "Waiting for Scratch's project limit (resuming soon)",
         "jobs.upload_label" => "Upload of {n} projects",
         "upload.done_cancelled" => "Upload: {ok} sent, {cancelled} cancelled",
@@ -781,6 +789,7 @@ pub const ALL_KEYS: &[&str] = &[
     "jobs.progress_plain",
     "jobs.downloading",
     "jobs.rate_wait",
+    "jobs.rate_wait_min",
     "jobs.rate_wait_soon",
     "jobs.upload_label",
     "upload.done_cancelled",

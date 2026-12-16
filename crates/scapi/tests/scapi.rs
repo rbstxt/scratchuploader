@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,7 +12,9 @@ use wiremock::matchers::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use scapi::session::decode_session_id;
-use scapi::{MetadataPatch, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints};
+use scapi::{
+    CreateLimits, MetadataPatch, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints,
+};
 
 fn endpoints_for(server: &MockServer) -> ScratchEndpoints {
     let uri = server.uri();
@@ -191,7 +194,7 @@ async fn login_http_403_returns_login_failed() {
 }
 
 #[tokio::test]
-async fn session_info_html_and_401_are_auth_errors() {
+async fn session_info_401_is_an_auth_error_but_a_stray_html_page_is_not() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/session/"))
@@ -204,9 +207,10 @@ async fn session_info_html_and_401_are_auth_errors() {
         .await;
 
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    // An error page from the CDN says nothing about the session.
     let err = client.session_info().await.unwrap_err();
-    assert!(matches!(err, ScapiError::InvalidSession(_)));
-    assert!(err.is_auth_error());
+    assert!(matches!(err, ScapiError::InvalidResponse(_)));
+    assert!(!err.is_auth_error());
 
     let server2 = MockServer::start().await;
     Mock::given(method("GET"))
@@ -842,7 +846,8 @@ async fn status_codes_map_to_expected_errors() {
     }
     let forbidden = client.set_shared(3, true).await.unwrap_err();
     assert!(matches!(forbidden, ScapiError::Forbidden(_)));
-    assert!(forbidden.is_auth_error());
+    // Scratch also sends 403 for going too fast, so it isn't proof of a lost session.
+    assert!(!forbidden.is_auth_error());
     assert!(ScapiError::Unauthorized("x".into()).is_auth_error());
     assert!(ScapiError::InvalidSession("x".into()).is_auth_error());
     assert!(!ScapiError::NotFound("x".into()).is_auth_error());
@@ -913,15 +918,35 @@ async fn rate_limited_request_is_tried_again() {
 #[tokio::test]
 async fn post_is_not_repeated_after_a_server_error() {
     let server = MockServer::start().await;
-    let name = md5ext(SVG, "svg");
     Mock::given(method("POST"))
-        .and(path(format!("/{name}")))
+        .and(path("/accounts/logout/"))
         .respond_with(ResponseTemplate::new(503))
         .expect(1)
         .mount(&server)
         .await;
     let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
-    assert!(client.upload_asset(&name, SVG).await.is_err());
+    assert!(client.logout().await.is_err());
+}
+
+#[tokio::test]
+async fn asset_upload_is_repeated_after_a_server_error() {
+    let server = MockServer::start().await;
+    let name = md5ext(SVG, "svg");
+    Mock::given(method("POST"))
+        .and(path(format!("/{name}")))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/{name}")))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    client.upload_asset(&name, SVG).await.unwrap();
 }
 
 #[tokio::test]
@@ -962,7 +987,9 @@ async fn create_project_waits_out_a_429_and_tries_again() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
     let waits = std::sync::Mutex::new(Vec::new());
     let started = std::time::Instant::now();
     let id = client
@@ -986,7 +1013,9 @@ async fn cancelling_a_create_during_its_wait_sends_nothing_more() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
     let cancel = scapi::CancelToken::new();
     let trigger = cancel.clone();
     let err = client
@@ -1013,4 +1042,211 @@ async fn cancelled_upload_never_replaces_project_json() {
         .await
         .unwrap_err();
     assert_eq!(err, ScapiError::Cancelled);
+}
+
+/// The real waits are minutes long.
+fn quick_limits() -> CreateLimits {
+    CreateLimits {
+        min_gap: Duration::from_millis(5),
+        window: Duration::from_millis(300),
+        per_window: 5,
+        refused_wait: Duration::from_millis(60),
+        limited_wait: Duration::from_millis(60),
+        max_waits: 4,
+    }
+}
+
+async fn mount_session(server: &MockServer, signed_in: bool) {
+    let body = if signed_in {
+        json!({ "user": { "id": 42, "username": "alice", "token": "tok123" } })
+    } else {
+        json!({ "flags": {} })
+    };
+    Mock::given(method("GET"))
+        .and(path("/session/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+/// What Scratch really answers to the seventh creation in a quick run.
+fn empty_403() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_json(json!({ "code": "Forbidden", "message": "" }))
+}
+
+#[tokio::test]
+async fn create_waits_out_a_403_while_the_session_still_works() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    mount_session(&server, true).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(empty_403())
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content-name": "56"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
+    assert_eq!(
+        client.create_project("Demo", &demo_sb3()).await.unwrap(),
+        56
+    );
+}
+
+#[tokio::test]
+async fn create_reports_a_lost_session_at_once() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    mount_session(&server, false).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(empty_403())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
+    let err = client
+        .create_project("Demo", &demo_sb3())
+        .await
+        .unwrap_err();
+    assert!(err.is_auth_error(), "{err:?}");
+}
+
+#[tokio::test]
+async fn endless_429s_end_as_rate_limited_never_as_a_lost_session() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        // The CDN's own header, which must not turn into an instant retry.
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+        .expect(5)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
+    let started = std::time::Instant::now();
+    let err = client
+        .create_project("Demo", &demo_sb3())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ScapiError::RateLimited(_)), "{err:?}");
+    assert!(!client.check_auth_error(err).await.is_auth_error());
+    // 60 ms once, then 120 ms three times.
+    assert!(started.elapsed() >= Duration::from_millis(400));
+}
+
+#[tokio::test]
+async fn creations_stay_inside_the_window() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content-name": 57})))
+        .expect(6)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
+    let started = std::time::Instant::now();
+    for _ in 0..6 {
+        client.create_project("Demo", &demo_sb3()).await.unwrap();
+    }
+    // The sixth has to wait for the first to leave the window.
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    // The shared assets went up once, not six times.
+    let posts = server.received_requests().await.unwrap();
+    let assets = posts
+        .iter()
+        .filter(|r| r.method == "POST" && r.url.path() != "/")
+        .count();
+    assert_eq!(assets, 2);
+}
+
+#[tokio::test]
+async fn a_lost_create_answer_is_looked_up_instead_of_sent_again() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    // 502: the project was made, but the answer never arrived.
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let item = |id: u64| json!({ "pk": id, "fields": { "title": "Demo", "isPublished": false } });
+    Mock::given(method("GET"))
+        .and(path("/site-api/projects/notshared/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([item(10)])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/site-api/projects/notshared/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([item(11), item(10)])))
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_create_limits(quick_limits());
+    assert_eq!(
+        client.create_project("Demo", &demo_sb3()).await.unwrap(),
+        11
+    );
+}
+
+#[tokio::test]
+async fn list_redirected_to_login_is_an_auth_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/site-api/projects/all/"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            format!("{}/accounts/login/?next=/site-api/", server.uri()),
+        ))
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let err = client.list_projects(ProjectKind::All).await.unwrap_err();
+    assert!(matches!(err, ScapiError::Unauthorized(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_403_only_counts_as_signed_out_when_session_says_so() {
+    for (signed_in, expect_auth) in [(true, false), (false, true)] {
+        let server = MockServer::start().await;
+        mount_session(&server, signed_in).await;
+        let client =
+            ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+        let err = client
+            .check_auth_error(ScapiError::Forbidden(String::new()))
+            .await;
+        assert_eq!(err.is_auth_error(), expect_auth, "{err:?}");
+    }
+    // Scratch is rate limiting `/session/` too: nobody knows, so nobody is signed out.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/session/"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_max_retries(0);
+    let err = client
+        .check_auth_error(ScapiError::Forbidden(String::new()))
+        .await;
+    assert!(!err.is_auth_error(), "{err:?}");
 }
