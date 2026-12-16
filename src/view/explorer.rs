@@ -1,6 +1,5 @@
 //! Main explorer: sidebar, pane header, selection bar, list column, detail pane and status bar.
 
-use rune::tok::type_;
 use rune::{
     Align, Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text,
     text_input,
@@ -15,8 +14,8 @@ use crate::model::{
     relative_time,
 };
 use crate::theme::{
-    BODY, DESCRIPTION, DISPLAY, HEADER_H, HEADLINE, ITEM_H, LIST_W, META, NAV_H, PANEL_INSET,
-    Paint, SIDEBAR_W, STRONG, Tone, placeholder_hue, tone_colors,
+    BODY, DESCRIPTION, DISPLAY, FIELD_TEXT, HEADER_H, HEADLINE, ITEM_H, LIST_W, META, NAV_H,
+    PANEL_INSET, Paint, SIDEBAR_W, STRONG, Tone, placeholder_hue, tone_colors,
 };
 use crate::view::widgets::{
     ButtonKind, button, button_enabled, checkbox, hairline, icon_button_ghost, panel, quiet_button,
@@ -74,7 +73,7 @@ pub fn explorer_view(s: &State, p: Paint, lang: Lang) -> El {
                 .child(detail_pane(s, p, lang)),
         )
         .child(hairline(p, "status-rule").w_full())
-        .child(status_bar(s, p, lang, auth_issue));
+        .child(status_bar(s, p, lang));
 
     row()
         .key("explorer")
@@ -233,7 +232,7 @@ fn sidebar_view(s: &State, p: Paint, lang: Lang) -> El {
         .center_y()
         .child(ic::brand_mark(22.0, p))
         .child(
-            text("ScratchUploder")
+            text("ScratchUploader")
                 .font(TextStyle::new(13.0, 600.0).lh(20.0).tracking(-0.1))
                 .color(p.text())
                 .truncate(),
@@ -360,7 +359,7 @@ fn sidebar_view(s: &State, p: Paint, lang: Lang) -> El {
     col()
         .key("sidebar")
         .role("navigation")
-        .label("ScratchUploder")
+        .label("ScratchUploader")
         .w(SIDEBAR_W)
         .min_w(SIDEBAR_W)
         .h_full()
@@ -389,7 +388,7 @@ fn search_box(s: &State, p: Paint, lang: Lang) -> El {
         .border(p.hair, p.k.c.border_muted)
         .child(rune::icon(ic::SEARCH, 14.0).color(p.faint()))
         .child(
-            text_input(&s.query, type_::BODY)
+            text_input(&s.query, FIELD_TEXT)
                 .key("search-input")
                 .label(t(lang, "toolbar.search_label"))
                 .placeholder(t(lang, "toolbar.search_placeholder"), p.faint())
@@ -398,7 +397,7 @@ fn search_box(s: &State, p: Paint, lang: Lang) -> El {
                 .shrink()
                 .min_w(0.0)
                 .h(28.0)
-                .py(6.5)
+                .py(5.0)
                 .px(2.0)
                 .color(p.text())
                 .fill(Color::TRANSPARENT)
@@ -943,7 +942,7 @@ fn empty_list(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
                 text(tf(lang, "empty.search", &[("q", q.as_str())]))
                     .font(TextStyle::new(13.0, 440.0).lh(20.0))
                     .color(p.muted())
-                    .max_w(280.0)
+                    .max_w(320.0)
                     .wrap()
                     .align(Align::Center),
             )
@@ -967,10 +966,10 @@ fn empty_list(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
             .center()
             .child(rune::icon(ic::FOLDER, 24.0).color(p.faint()))
             .child(
-                text(t(lang, empty_tab_message(s.tab)))
+                text(sentence_lines(t(lang, empty_tab_message(s.tab))))
                     .font(TextStyle::new(13.0, 440.0).lh(20.0))
                     .color(p.muted())
-                    .max_w(280.0)
+                    .max_w(320.0)
                     .wrap()
                     .align(Align::Center),
             )
@@ -1007,12 +1006,12 @@ fn list_column(
         rows
     };
 
-    col()
-        .key("list-column")
-        .w(LIST_W)
-        .h_full()
-        .min_h(0.0)
-        .child(
+    let has_projects = !vis.is_empty();
+    let column = col().key("list-column").w(LIST_W).h_full().min_h(0.0);
+    let column = if !has_projects {
+        column
+    } else {
+        column.child(
             row()
                 .key("list-toolbar")
                 .w_full()
@@ -1041,16 +1040,17 @@ fn list_column(
                         .color(p.faint()),
                 ),
         )
-        .child(
-            col()
-                .key("list-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(content)
-                .scroll_bar_styled(scroll_style(p)),
-        )
+    };
+    column.child(
+        col()
+            .key("list-scroll")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .scroll(ScrollSpec::default())
+            .child(content)
+            .scroll_bar_styled(scroll_style(p)),
+    )
 }
 
 // ---------------------------------------------------------------------- detail pane
@@ -1407,16 +1407,11 @@ fn detail_pane(s: &State, p: Paint, lang: Lang) -> El {
 
 // ---------------------------------------------------------------------- status bar
 
-fn status_bar(s: &State, p: Paint, lang: Lang, auth_issue: bool) -> El {
+fn status_bar(s: &State, p: Paint, lang: Lang) -> El {
     let (left_text, left_color) = if let Some(op) = s.op_text(lang) {
         (op, p.accent())
     } else {
-        let color = if s.lists_offline && !auth_issue {
-            p.warning()
-        } else {
-            p.faint()
-        };
-        (s.status_text(lang).unwrap_or_default(), color)
+        (s.status_text(lang).unwrap_or_default(), p.faint())
     };
 
     row()

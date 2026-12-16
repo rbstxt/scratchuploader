@@ -120,7 +120,7 @@ fn boot_view(s: &State, p: Paint) -> El {
         .center()
         .gap(12.0)
         .child(ic::brand_mark(48.0, p))
-        .child(text("ScratchUploder").font(HEADLINE).color(p.text()))
+        .child(text("ScratchUploader").font(HEADLINE).color(p.text()))
         .child(
             text(t(s.lang, "status.loading").to_string())
                 .font(DESCRIPTION)

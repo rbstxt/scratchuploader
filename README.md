@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/icon.svg" width="88" height="88" alt="ScratchUploder のアイコン">
+  <img src="assets/icon.svg" width="88" height="88" alt="ScratchUploader のアイコン">
 </p>
 
-<h1 align="center">ScratchUploder</h1>
+<h1 align="center">ScratchUploader</h1>
 <p align="center"><strong>Scratch の作品を、もっと手軽に。</strong></p>
 
-ScratchUploder は、Scratch にログインして、共有・非共有・ゴミ箱の作品をファイルエクスプローラー感覚で整理し、一括 ZIP エクスポートや一括アップロードができる Rune 製デスクトップアプリです。macOS / Windows / Linux での動作を予定しています。
+ScratchUploader は、Scratch にログインして、共有・非共有・ゴミ箱の作品をファイルエクスプローラー感覚で整理し、一括 ZIP エクスポートや一括アップロードができる Rune 製デスクトップアプリです。macOS / Windows / Linux での動作を予定しています。
 
 UI は Anomaly の **OpenCode / Hex** のデザイン言語（ミニマルな黒・白・グレー、控えめな ember グラデーション）に沿って設計しています。ダークサイドバー＋浮き上がった角丸パネルの中に「リスト＋詳細」スタイルのエクスプローラーを備え、既定の外観は **システム追従**（ライト / ダークは設定で切り替え可能）です。
 
@@ -156,7 +156,7 @@ scratchuploader/
 
 ## English Summary
 
-**ScratchUploder** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects in an OpenCode/Hex-inspired minimal black/white/grey list-detail explorer (thumbnail, title, status tag, ID and update time on the left; details, stats and actions on the right), search, sort and multi-select (with an indeterminate "select all" state), bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs, a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes (defaults to following the system), and keyboard shortcuts. The UI uses `rune-kit` and `rune-theme-opencode` with OpenCode brand tokens (single neutral grey scale, ink primary buttons, link-blue accent for selection/focus), a subtle ember ambient gradient in dark mode, Hex-style sidebar plus raised panel layout and hidden-at-rest scrollbars, and embedded Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1, Japanese script fallback configured).
+**ScratchUploader** is an unofficial desktop app built with [Rune](https://github.com/anomalyco/rune) for managing your Scratch projects. It lets you sign in with a username/password or a session ID, store multiple accounts (session IDs live in the OS credential store), browse shared, unshared and trashed projects in an OpenCode/Hex-inspired minimal black/white/grey list-detail explorer (thumbnail, title, status tag, ID and update time on the left; details, stats and actions on the right), search, sort and multi-select (with an indeterminate "select all" state), bulk-export to ZIP (`<ID>_<title>.sb3` + `meta.json`), download individual `.sb3` files, and bulk-upload ZIP or `.sb3` files with drag and drop, choosing between creating new projects or updating existing ones. It also supports bulk share/unshare/trash/restore/permanent-delete with confirmation dialogs, a project detail panel, offline caching, backup history, Japanese/English UI, light/dark/system themes (defaults to following the system), and keyboard shortcuts. The UI uses `rune-kit` and `rune-theme-opencode` with OpenCode brand tokens (single neutral grey scale, ink primary buttons, link-blue accent for selection/focus), a subtle ember ambient gradient in dark mode, Hex-style sidebar plus raised panel layout and hidden-at-rest scrollbars, and embedded Inter, IBM Plex Mono and Noto Sans JP fonts (SIL OFL 1.1, Japanese script fallback configured).
 
 The Scratch API client lives in `crates/scapi`, a Rust port of [kakeruzoku/scapi](https://github.com/kakeruzoku/scapi). Passwords are used once to obtain a session ID and are never stored; only the session ID is kept in the OS credential store. Data and caches are plain JSON/image files in the app directories (`com.scratchuploader.app`).
 

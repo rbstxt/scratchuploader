@@ -2,7 +2,7 @@
 name = "scratchuploader"
 version = "0.1.0"
 edition = "2024"
-description = "ScratchUploder — a clean, fast Scratch project manager built with Rune"
+description = "ScratchUploader — a clean, fast Scratch project manager built with Rune"
 license = "MIT"
 default-run = "scratchuploader"
 

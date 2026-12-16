@@ -1,4 +1,4 @@
-//! Application state, event handling and all state transitions for ScratchUploder.
+//! Application state, event handling and all state transitions for ScratchUploader.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -931,9 +931,6 @@ impl State {
     /// The status bar's idle text. A signed-out session is already explained in the list and
     /// the sidebar, so the bar keeps showing how fresh the cached list is.
     pub fn status_text(&self, lang: Lang) -> Option<String> {
-        if self.lists_offline {
-            return Some(t(lang, "status.offline").to_string());
-        }
         if self.lists_refreshing {
             return Some(t(lang, "status.refreshing").to_string());
         }
@@ -1192,7 +1189,7 @@ impl State {
             return;
         }
         let default_name = format!(
-            "scratchuploder-{}-{}.zip",
+            "scratchuploader-{}-{}.zip",
             store::user_key(&username),
             chrono::Local::now().format("%Y%m%d-%H%M")
         );
@@ -2881,7 +2878,7 @@ fn demo_history() -> HistoryFile {
             HistoryEntry {
                 id: "h1".to_string(),
                 time: "2026-12-15T14:10:00.000Z".to_string(),
-                path: "~/Downloads/scratchuploder-alice-20261215-1410.zip".to_string(),
+                path: "~/Downloads/scratchuploader-alice-20261215-1410.zip".to_string(),
                 account: DEMO_ACCOUNT.to_string(),
                 kind: "zip".to_string(),
                 count: 3,
@@ -2905,7 +2902,7 @@ fn demo_history() -> HistoryFile {
             HistoryEntry {
                 id: "h3".to_string(),
                 time: "2026-12-10T18:45:00.000Z".to_string(),
-                path: "~/Downloads/scratchuploder-alice-20261210-1845.zip".to_string(),
+                path: "~/Downloads/scratchuploader-alice-20261210-1845.zip".to_string(),
                 account: DEMO_ACCOUNT.to_string(),
                 kind: "zip".to_string(),
                 count: 2,

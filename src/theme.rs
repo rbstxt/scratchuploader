@@ -1,4 +1,4 @@
-//! ScratchUploder's visual language: the Anomaly Hex / OpenCode design system.
+//! ScratchUploader's visual language: the Anomaly Hex / OpenCode design system.
 //!
 //! Colours, type and radii come from `rune_theme_opencode::kit(dark)`; views read them through
 //! [`Paint`] and the shared type constants below.
@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use rune::{Color, TextStyle};
 use rune_kit::{CheckboxColors, Kit};
 
-/// The OpenCode kit with ScratchUploder's few overrides.
+/// The OpenCode kit with ScratchUploader's few overrides.
 ///
 /// A checked checkbox in the stock kit is a pale grey box with a grey tick, which reads like a
 /// disabled control next to a list of rows. Here it is an ink-filled box with an inverted tick,
@@ -46,6 +46,9 @@ pub const ROW_TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 pub const ROW_TITLE_SELECTED: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
 /// Section and group labels.
 pub const SECTION: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
+/// Text inside input fields. The line height is fixed so the field's padding can centre it
+/// exactly: 32 pt field = 7 + 18 + 7, 28 pt search box = 5 + 18 + 5.
+pub const FIELD_TEXT: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
 /// Labels and strong inline copy.
 pub const STRONG: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
 

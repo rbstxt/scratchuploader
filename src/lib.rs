@@ -31,7 +31,7 @@ pub fn start() {
         families: ("Inter, Noto Sans JP", "IBM Plex Mono"),
         min_size: Some((980.0, 640.0)),
         ..AppSpec::new(
-            "ScratchUploder",
+            "ScratchUploader",
             (1180.0, 760.0),
             || -> app::State { unreachable!() },
             view::view,

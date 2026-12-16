@@ -1,4 +1,4 @@
-//! ScratchUploder's icon set: OpenCode's vector catalog plus a few custom 16 pt glyphs, and the
+//! ScratchUploader's icon set: OpenCode's vector catalog plus a few custom 16 pt glyphs, and the
 //! monochrome gradient brand mark.
 
 use rune::{El, Icon, el};
@@ -93,7 +93,7 @@ static LOGOUT_GLYPH: Icon = Icon {
 };
 pub static LOGOUT: &Icon = &LOGOUT_GLYPH;
 
-/// The ScratchUploder brand mark: a rounded monochrome gradient tile with an upload glyph.
+/// The ScratchUploader brand mark: a rounded monochrome gradient tile with an upload glyph.
 /// Dark uses a silver gradient with a deep-ink glyph; light uses an ink gradient with a
 /// surface-coloured glyph.
 pub fn brand_mark(size: f32, p: Paint) -> El {

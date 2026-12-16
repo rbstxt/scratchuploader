@@ -4,7 +4,6 @@
 //! the brand mark above a single card, and either the login form or the account picker inside it.
 //! All labels come from `crate::i18n`; keys stay stable for headless tests.
 
-use rune::tok::type_;
 use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, secret_input, text, text_input};
 
 use crate::app::{AccountRuntime, LoginTab, State};
@@ -13,7 +12,7 @@ use crate::icons as ic;
 use crate::model::Lang;
 use crate::store;
 use crate::theme::{
-    DESCRIPTION, DISPLAY, HEADLINE, META, Paint, ROW_TITLE, ROW_TITLE_SELECTED, STRONG,
+    DESCRIPTION, DISPLAY, FIELD_TEXT, HEADLINE, META, Paint, ROW_TITLE, ROW_TITLE_SELECTED, STRONG,
 };
 use crate::view::widgets::{self, ButtonKind};
 
@@ -131,7 +130,7 @@ fn login_card(s: &State, p: Paint, lang: Lang) -> El {
             .child(field_wrap(
                 t(lang, "login.username"),
                 widgets::field(
-                    text_input(&s.login_username, type_::BODY)
+                    text_input(&s.login_username, FIELD_TEXT)
                         .key("login-username")
                         .label(t(lang, "login.username"))
                         .placeholder(t(lang, "login.username_placeholder"), p.faint())
@@ -146,7 +145,7 @@ fn login_card(s: &State, p: Paint, lang: Lang) -> El {
                 s,
                 lang,
                 widgets::field(
-                    secret_input(&s.login_password, type_::BODY)
+                    secret_input(&s.login_password, FIELD_TEXT)
                         .revealed(s.login_password_revealed)
                         .key("login-password")
                         .label(t(lang, "login.password"))
@@ -163,7 +162,7 @@ fn login_card(s: &State, p: Paint, lang: Lang) -> El {
             .child(field_wrap(
                 t(lang, "login.session"),
                 widgets::field(
-                    text_input(&s.login_session, type_::BODY)
+                    text_input(&s.login_session, FIELD_TEXT)
                         .key("login-session")
                         .label(t(lang, "login.session"))
                         .placeholder(t(lang, "login.session_placeholder"), p.faint())

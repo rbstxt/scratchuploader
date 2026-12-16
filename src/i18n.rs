@@ -21,7 +21,7 @@ pub fn t(lang: Lang, key: &str) -> &str {
 
 fn ja(key: &str) -> &str {
     match key {
-        "app.name" => "ScratchUploder",
+        "app.name" => "ScratchUploader",
         "app.tagline" => "Scratch の作品を、もっと手軽に。",
         "login.title" => "Scratch にログイン",
         "login.subtitle" => "作品のダウンロード・アップロード・整理をまとめて。",
@@ -40,9 +40,7 @@ fn ja(key: &str) -> &str {
         }
         "login.submit" => "ログイン",
         "login.submitting" => "ログイン中…",
-        "login.secure_note" => {
-            "ログイン情報は OS の安全な保管場所（キーチェーンなど）に保存されます。"
-        }
+        "login.secure_note" => "ログイン情報は OS の安全な場所に保存されます。",
         "login.error.empty_credentials" => "ユーザー名とパスワードを入力してください。",
         "login.error.empty_session" => "セッションIDを入力してください。",
         "login.error.invalid_credentials" => "ユーザー名またはパスワードが正しくありません。",
@@ -88,10 +86,10 @@ fn ja(key: &str) -> &str {
         "bulk.more" => "その他",
         "status.loading" => "作品を読み込んでいます…",
         "status.refreshing" => "更新中…",
-        "status.offline" => "オフライン — キャッシュを表示中",
+        "status.offline" => "オフラインのため、保存済みの一覧を表示しています",
         "status.updated" => "最終更新 {time}",
         "status.keys_hint" => "↑↓ で移動 · Space で選択 · Esc で解除",
-        "empty.all" => "作品がまだありません。「アップロード」から .sb3 や ZIP を追加できます。",
+        "empty.all" => "作品がまだありません。.sb3 や ZIP を「アップロード」で追加しましょう。",
         "empty.shared" => "共有中の作品はありません。",
         "empty.notshared" => "非共有の作品はありません。",
         "empty.trashed" => "ゴミ箱は空です。",
@@ -157,7 +155,7 @@ fn ja(key: &str) -> &str {
         "settings.theme_system" => "システム",
         "settings.theme_light" => "ライト",
         "settings.theme_dark" => "ダーク",
-        "settings.about" => "ScratchUploder — Scratch 作品マネージャー",
+        "settings.about" => "ScratchUploader · Scratch 作品マネージャー",
         "upload.title" => "作品をアップロード",
         "upload.drop_title" => ".sb3 または ZIP をここにドロップ",
         "upload.drop_sub" => "またはクリックしてファイルを選択（複数可）",
@@ -258,7 +256,7 @@ fn ja(key: &str) -> &str {
 
 fn en(key: &str) -> &str {
     match key {
-        "app.name" => "ScratchUploder",
+        "app.name" => "ScratchUploader",
         "app.tagline" => "Your Scratch projects, neatly managed.",
         "login.title" => "Sign in to Scratch",
         "login.subtitle" => "Bulk download, upload and organize your projects in one place.",
@@ -277,9 +275,7 @@ fn en(key: &str) -> &str {
         }
         "login.submit" => "Sign in",
         "login.submitting" => "Signing in…",
-        "login.secure_note" => {
-            "Sign-in secrets are kept in your OS credential store (Keychain / Credential Manager / Secret Service)."
-        }
+        "login.secure_note" => "Sign-in details are kept in your system's secure credential store.",
         "login.error.empty_credentials" => "Enter your username and password.",
         "login.error.empty_session" => "Enter a session ID.",
         "login.error.invalid_credentials" => "Incorrect username or password.",
@@ -323,7 +319,7 @@ fn en(key: &str) -> &str {
         "bulk.more" => "More",
         "status.loading" => "Loading your projects…",
         "status.refreshing" => "Refreshing…",
-        "status.offline" => "Offline — showing cached projects",
+        "status.offline" => "You're offline, showing saved projects",
         "status.updated" => "Updated {time}",
         "status.keys_hint" => "↑↓ to move · Space to select · Esc to clear",
         "empty.all" => "No projects yet. Upload .sb3 or ZIP files to get started.",
@@ -392,7 +388,7 @@ fn en(key: &str) -> &str {
         "settings.theme_system" => "System",
         "settings.theme_light" => "Light",
         "settings.theme_dark" => "Dark",
-        "settings.about" => "ScratchUploder — a Scratch project manager",
+        "settings.about" => "ScratchUploader · a Scratch project manager",
         "upload.title" => "Upload projects",
         "upload.drop_title" => "Drop .sb3 or ZIP files here",
         "upload.drop_sub" => "or click to choose files (multiple allowed)",

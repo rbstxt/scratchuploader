@@ -36,17 +36,17 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --bin scratchuploader
 
-      - name: Bundle ScratchUploder.app
+      - name: Bundle ScratchUploader.app
         shell: bash
         run: |
           set -euo pipefail
 
-          APP=dist/ScratchUploder.app
+          APP=dist/ScratchUploader.app
           rm -rf dist
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-          cp target/release/scratchuploader "$APP/Contents/MacOS/ScratchUploder"
-          chmod +x "$APP/Contents/MacOS/ScratchUploder"
+          cp target/release/scratchuploader "$APP/Contents/MacOS/ScratchUploader"
+          chmod +x "$APP/Contents/MacOS/ScratchUploader"
 
           ICONSET=dist/AppIcon.iconset
           mkdir -p "$ICONSET"
@@ -75,13 +75,13 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleName</key>
-            <string>ScratchUploder</string>
+            <string>ScratchUploader</string>
             <key>CFBundleDisplayName</key>
-            <string>ScratchUploder</string>
+            <string>ScratchUploader</string>
             <key>CFBundleIdentifier</key>
             <string>com.scratchuploader.app</string>
             <key>CFBundleExecutable</key>
-            <string>ScratchUploder</string>
+            <string>ScratchUploader</string>
             <key>CFBundleIconFile</key>
             <string>AppIcon</string>
             <key>CFBundlePackageType</key>
@@ -112,15 +112,15 @@ jobs:
 
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          file "$APP/Contents/MacOS/ScratchUploder"
+          file "$APP/Contents/MacOS/ScratchUploader"
 
-          ditto -c -k --keepParent "$APP" dist/ScratchUploder-macos-arm64.zip
+          ditto -c -k --keepParent "$APP" dist/ScratchUploader-macos-arm64.zip
           ls -lh dist
 
       - name: Upload macOS app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: scratchuploder-macos-arm64
-          path: dist/ScratchUploder-macos-arm64.zip
+          name: scratchuploader-macos-arm64
+          path: dist/ScratchUploader-macos-arm64.zip
           if-no-files-found: error
           retention-days: 14

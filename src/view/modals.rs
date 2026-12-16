@@ -15,7 +15,9 @@ use crate::backend::UploadTarget;
 use crate::i18n::{t, tf};
 use crate::icons as ic;
 use crate::model::{BulkAction, Lang, ThemePref, format_iso_short};
-use crate::theme::{BODY, DESCRIPTION, DISPLAY, META, Paint, ROW_TITLE, SECTION, STRONG, Tone};
+use crate::theme::{
+    DESCRIPTION, DISPLAY, FIELD_TEXT, META, Paint, ROW_TITLE, SECTION, STRONG, Tone,
+};
 
 const UPLOAD_DROP_TOAST_SECS: u64 = 4;
 
@@ -632,7 +634,7 @@ fn edit_title_access(s: &mut State) -> Option<&mut TextEdit> {
 }
 
 fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
-    let mut title_input = widgets::field(text_input(&edit.title, BODY), p)
+    let mut title_input = widgets::field(text_input(&edit.title, FIELD_TEXT), p)
         .key("edit-title-input")
         .label(t(lang, "edit.project_title").to_string())
         .placeholder(t(lang, "edit.project_title"), p.faint())

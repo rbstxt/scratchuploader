@@ -155,7 +155,7 @@ impl Store {
         history.entries.insert(0, entry);
         history.entries.truncate(100);
         if let Err(err) = self.save_history(&history) {
-            eprintln!("ScratchUploder: could not save history: {err}");
+            eprintln!("ScratchUploader: could not save history: {err}");
         }
         history
     }

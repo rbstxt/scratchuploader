@@ -220,10 +220,10 @@ impl Backend {
                 match outcome {
                     Ok(Ok(())) => {}
                     Ok(Err(err)) => {
-                        eprintln!("ScratchUploder: could not save state: {err}");
+                        eprintln!("ScratchUploader: could not save state: {err}");
                     }
                     Err(err) => {
-                        eprintln!("ScratchUploder: state save task failed: {err}");
+                        eprintln!("ScratchUploader: state save task failed: {err}");
                     }
                 }
             }

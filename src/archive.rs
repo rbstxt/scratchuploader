@@ -1,4 +1,4 @@
-//! ZIP export / import planning for ScratchUploder.
+//! ZIP export / import planning for ScratchUploader.
 //!
 //! Export layout (format `scratchuploader-export`, version 1):
 //! ```text
@@ -372,7 +372,7 @@ fn read_meta_from_archive(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Option<Exp
     (meta.format == EXPORT_FORMAT).then_some(meta)
 }
 
-/// Read `meta.json` from an export ZIP, if present and from ScratchUploder.
+/// Read `meta.json` from an export ZIP, if present and from ScratchUploader.
 pub fn read_export_meta(bytes: &[u8]) -> Option<ExportMeta> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).ok()?;
     read_meta_from_archive(&mut archive)

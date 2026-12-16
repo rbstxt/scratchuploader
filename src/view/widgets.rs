@@ -1,4 +1,4 @@
-//! Shared Rune widgets for ScratchUploder, themed with the Hex / OpenCode kit tokens.
+//! Shared Rune widgets for ScratchUploader, themed with the Hex / OpenCode kit tokens.
 
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant};
@@ -202,11 +202,11 @@ pub fn checkbox(
 
 /// Style a Rune text input as a compact Hex field.
 pub fn field(el: El, p: Paint) -> El {
-    // The editor draws its single line at the top of the box, so pad the top and bottom
-    // around the ~15 pt line to keep the text vertically centred in the 32 pt field.
+    // The editor draws its line at the top of the box, so the padding has to add up with the
+    // field's line height (`FIELD_TEXT`, 18 pt) to the 32 pt box for the text to sit centred.
     el.w_full()
         .h(32.0)
-        .py(8.5)
+        .py(7.0)
         .px(10.0)
         .radius(p.k.radius.md)
         .fill(p.k.c.layer_02)
