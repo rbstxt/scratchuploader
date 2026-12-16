@@ -20,7 +20,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         ThemePref::Dark => true,
     };
     let scale = cx.env().scale;
-    let p = Paint::new(dark, scale);
+    let p = Paint::new(dark, scale).with_titlebar(cx.titlebar_inset());
 
     let content = match s.phase {
         Phase::Boot => boot_view(s, p),

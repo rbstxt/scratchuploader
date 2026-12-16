@@ -356,14 +356,25 @@ fn sidebar_view(s: &State, p: Paint, lang: Lang) -> El {
             |s: &mut State, tx: &mut Tx| s.open_settings(tx),
         ));
 
-    col()
+    let mut sidebar = col()
         .key("sidebar")
         .role("navigation")
         .label("ScratchUploader")
         .w(SIDEBAR_W)
         .min_w(SIDEBAR_W)
         .h_full()
-        .min_h(0.0)
+        .min_h(0.0);
+    if p.top_inset > 0.0 {
+        // Room for the macOS traffic lights; dragging here moves the window.
+        sidebar = sidebar.child(
+            el().key("titlebar-band")
+                .w_full()
+                .h(p.top_inset - 12.0)
+                .window_drag()
+                .a11y_hidden(),
+        );
+    }
+    sidebar
         .child(main)
         .child(hairline(p, "sidebar-rule").w_full())
         .child(footer)
@@ -440,6 +451,7 @@ fn pane_header(s: &State, vis: &[&Project], p: Paint, lang: Lang, has_selection:
 
     row()
         .key("pane-header")
+        .window_drag()
         .w_full()
         .h(HEADER_H)
         .px(16.0)

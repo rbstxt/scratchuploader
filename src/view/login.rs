@@ -18,7 +18,9 @@ use crate::view::widgets::{self, ButtonKind};
 
 pub fn login_view(s: &State, p: Paint, lang: Lang) -> El {
     let language_switch = row()
+        .key("login-topbar")
         .w_full()
+        .window_drag()
         .px(20.0)
         .py(12.0)
         .justify_end()

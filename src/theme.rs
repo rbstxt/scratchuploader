@@ -73,7 +73,13 @@ pub struct Paint {
     pub k: &'static Kit,
     pub dark: bool,
     pub hair: f32,
+    /// Height of the band at the top of the window that the macOS traffic lights sit in, or 0
+    /// where the window keeps its native title bar.
+    pub top_inset: f32,
 }
+
+/// Height of the titlebar band the app draws on macOS. The traffic lights sit centred in it.
+pub const TITLEBAR_H: f32 = 40.0;
 
 impl Paint {
     pub fn new(dark: bool, scale: f32) -> Self {
@@ -86,7 +92,18 @@ impl Paint {
             k: app_kit(dark),
             dark,
             hair: 1.0 / scale.max(0.25),
+            top_inset: 0.0,
         }
+    }
+
+    /// Reserve the macOS titlebar band when the traffic lights are drawn over the content.
+    pub fn with_titlebar(mut self, traffic_lights_inset: f32) -> Self {
+        self.top_inset = if traffic_lights_inset > 0.0 {
+            TITLEBAR_H
+        } else {
+            0.0
+        };
+        self
     }
 
     pub fn text(self) -> Color {

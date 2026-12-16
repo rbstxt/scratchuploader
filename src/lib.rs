@@ -40,6 +40,11 @@ pub fn start() {
     let app = App::new(spec)
         .script_fallback(*b"Hani", "Noto Sans JP")
         .script_fallback(*b"Hrkt", "Noto Sans JP");
+    // macOS draws the content under a transparent titlebar. Declaring the band lets the view
+    // keep clear of the traffic lights and decide which parts drag the window. Windows and
+    // Linux keep their native title bars.
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(theme::TITLEBAR_H));
     let handle = app.handle();
     let init_handle = handle.clone();
     let ready_handle = handle;

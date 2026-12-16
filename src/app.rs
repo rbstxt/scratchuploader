@@ -975,7 +975,9 @@ impl State {
             }
             Ok(None) => {}
             Err(err) => {
-                let msg = err.to_string();
+                // The dialog's own error is for developers; people get a plain message.
+                eprintln!("file dialog failed: {err}");
+                let msg = t(s.lang, "error.file_dialog").to_string();
                 if let Some(Modal::Upload(up)) = &mut s.modal {
                     up.error = Some(msg);
                     up.preparing = false;

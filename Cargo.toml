@@ -11,7 +11,7 @@ members = ["crates/scapi"]
 resolver = "2"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 scapi = { path = "crates/scapi" }

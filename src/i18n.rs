@@ -89,6 +89,9 @@ fn ja(key: &str) -> &str {
         "status.offline" => "オフラインのため、保存済みの一覧を表示しています",
         "status.updated" => "最終更新 {time}",
         "status.keys_hint" => "↑↓ で移動 · Space で選択 · Esc で解除",
+        "error.file_dialog" => {
+            "ファイルを選ぶ画面を開けませんでした。ファイルをここにドロップしても追加できます。"
+        }
         "empty.all" => "作品がまだありません。.sb3 や ZIP を「アップロード」で追加しましょう。",
         "empty.shared" => "共有中の作品はありません。",
         "empty.notshared" => "非共有の作品はありません。",
@@ -322,6 +325,7 @@ fn en(key: &str) -> &str {
         "status.offline" => "You're offline, showing saved projects",
         "status.updated" => "Updated {time}",
         "status.keys_hint" => "↑↓ to move · Space to select · Esc to clear",
+        "error.file_dialog" => "Couldn't open the file picker. You can also drop files here.",
         "empty.all" => "No projects yet. Upload .sb3 or ZIP files to get started.",
         "empty.shared" => "No shared projects.",
         "empty.notshared" => "No unshared projects.",
@@ -548,6 +552,7 @@ pub const ALL_KEYS: &[&str] = &[
     "status.offline",
     "status.updated",
     "status.keys_hint",
+    "error.file_dialog",
     "empty.all",
     "empty.shared",
     "empty.notshared",
