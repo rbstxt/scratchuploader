@@ -1,24 +1,40 @@
 //! Async Scratch API client.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{
     CONTENT_TYPE, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, SET_COOKIE, USER_AGENT,
 };
 use reqwest::redirect::Policy;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 
 use crate::error::{Result, ScapiError};
+use crate::limiter::RateLimiter;
 use crate::project::{MetadataPatch, Project, ProjectKind};
 use crate::sb3::{self, UnpackedSb3};
 use crate::session::{AccountSession, SessionInfo, decode_session_id};
 
 const USER_AGENT_VALUE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.142 Safari/537.36";
-/// How many asset requests run at the same time during a download or upload.
-const ASSET_CONCURRENCY: usize = 8;
+/// How many asset requests one download or upload keeps going at once. The shared
+/// [`RateLimiter`] decides how fast they actually leave.
+const ASSET_CONCURRENCY: usize = 64;
+/// How many project-list pages are asked for at once while listing.
+const LIST_PAGE_WINDOW: u32 = 10;
+/// The most pages a listing reads.
+const LIST_MAX_PAGES: u32 = 500;
+/// How many times a request is tried again after a 429, a 5xx or a dropped connection.
+const DEFAULT_MAX_RETRIES: u32 = 4;
+/// The first wait before trying again; it doubles with each attempt.
+const RETRY_BASE: Duration = Duration::from_millis(500);
+/// The longest a `Retry-After` header is allowed to hold every request back.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Costumes and sounds already fetched, shared between the projects of one export so an asset
+/// several projects use is downloaded once.
+pub type AssetCache = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
 const LOGIN_COOKIE: &str = "scratchcsrftoken=a; scratchlanguage=en";
 
 /// Base URLs used by the Scratch API client.
@@ -55,6 +71,8 @@ pub struct ScratchClient {
     endpoints: ScratchEndpoints,
     session_id: Option<String>,
     token: Arc<RwLock<Option<String>>>,
+    max_retries: u32,
+    asset_cache: Option<AssetCache>,
 }
 
 impl Default for ScratchClient {
@@ -64,6 +82,8 @@ impl Default for ScratchClient {
             endpoints: ScratchEndpoints::default(),
             session_id: None,
             token: Arc::new(RwLock::new(None)),
+            max_retries: DEFAULT_MAX_RETRIES,
+            asset_cache: None,
         }
     }
 }
@@ -81,6 +101,8 @@ impl ScratchClient {
             endpoints,
             session_id: None,
             token: Arc::new(RwLock::new(None)),
+            max_retries: DEFAULT_MAX_RETRIES,
+            asset_cache: None,
         })
     }
 
@@ -102,7 +124,71 @@ impl ScratchClient {
             endpoints,
             session_id: Some(session_id.to_string()),
             token: Arc::new(RwLock::new(token)),
+            max_retries: DEFAULT_MAX_RETRIES,
+            asset_cache: None,
         })
+    }
+
+    /// Sets how many times a request is tried again after a 429, a 5xx or a network error.
+    pub fn with_max_retries(mut self, retries: u32) -> Self {
+        self.max_retries = retries;
+        self
+    }
+
+    /// Shares downloaded costumes and sounds through `cache`, so projects that use the same
+    /// asset fetch it once.
+    pub fn with_asset_cache(mut self, cache: AssetCache) -> Self {
+        self.asset_cache = Some(cache);
+        self
+    }
+
+    /// Sends one request through the shared rate limiter, trying again on 429s, server errors
+    /// and dropped connections.
+    ///
+    /// A 429 pauses every request in the process (for `Retry-After` when Scratch gives one).
+    /// Requests that aren't safe to repeat (POSTs) are only retried after a 429, which Scratch
+    /// sends before doing anything.
+    async fn send(&self, request: RequestBuilder) -> Result<Response> {
+        let limiter = RateLimiter::global();
+        let repeatable = request
+            .try_clone()
+            .and_then(|r| r.build().ok())
+            .map(|r| matches!(r.method().as_str(), "GET" | "HEAD" | "PUT" | "DELETE"))
+            .unwrap_or(false);
+        let mut attempt = 0u32;
+        let mut pending = Some(request);
+        loop {
+            let current = pending.take().expect("a request is always pending");
+            let spare = current.try_clone();
+            let result = {
+                let _slot = limiter.acquire().await;
+                current.send().await
+            };
+            let wait = match &result {
+                Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    let pause = retry_after(response).unwrap_or_else(|| backoff(attempt));
+                    limiter.back_off(pause);
+                    Some(Duration::ZERO)
+                }
+                Ok(response) if repeatable && is_transient(response.status()) => {
+                    Some(backoff(attempt))
+                }
+                Err(err) if repeatable && (err.is_timeout() || err.is_connect()) => {
+                    Some(backoff(attempt))
+                }
+                _ => None,
+            };
+            match (wait, spare) {
+                (Some(wait), Some(spare)) if attempt < self.max_retries => {
+                    attempt += 1;
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    pending = Some(spare);
+                }
+                _ => return result.map_err(network_error),
+            }
+        }
     }
 
     /// Returns the endpoints the client is configured to use.
@@ -130,13 +216,13 @@ impl ScratchClient {
         let url = format!("{}/login/", endpoints.site.trim_end_matches('/'));
         let headers = base.headers(false, Some(LOGIN_COOKIE));
         let response = base
-            .http
-            .post(&url)
-            .headers(headers)
-            .json(&json!({ "username": username, "password": password }))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                base.http
+                    .post(&url)
+                    .headers(headers)
+                    .json(&json!({ "username": username, "password": password })),
+            )
+            .await?;
 
         let status = response.status();
         let session_cookie = extract_session_cookie(response.headers());
@@ -211,12 +297,8 @@ impl ScratchClient {
     pub async fn session_info(&self) -> Result<SessionInfo> {
         let url = format!("{}/session/", self.endpoints.site.trim_end_matches('/'));
         let response = self
-            .http
-            .get(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&url).headers(self.headers(true, None)))
+            .await?;
         if response.status().is_redirection() && is_login_redirect(&response) {
             return Err(ScapiError::Unauthorized("redirected to login".into()));
         }
@@ -243,12 +325,8 @@ impl ScratchClient {
             page
         );
         let response = self
-            .http
-            .get(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&url).headers(self.headers(true, None)))
+            .await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(Vec::new());
         }
@@ -267,14 +345,46 @@ impl ScratchClient {
     }
 
     /// Lists all pages of the authenticated user's projects (up to 500 pages).
+    ///
+    /// After the first page, pages are asked for [`LIST_PAGE_WINDOW`] at a time. The list ends
+    /// at the first empty page, or at a page shorter than the first one.
     pub async fn list_projects(&self, kind: ProjectKind) -> Result<Vec<Project>> {
-        let mut all = Vec::new();
-        for page in 1..=500 {
-            let batch = self.list_projects_page(kind, page).await?;
-            if batch.is_empty() {
-                break;
+        let first = self.list_projects_page(kind, 1).await?;
+        let page_size = first.len();
+        let mut all = first;
+        if page_size == 0 {
+            return Ok(all);
+        }
+        let mut next = 2u32;
+        while next <= LIST_MAX_PAGES {
+            let last = (next + LIST_PAGE_WINDOW - 1).min(LIST_MAX_PAGES);
+            let mut set = tokio::task::JoinSet::new();
+            for page in next..=last {
+                let client = self.clone();
+                set.spawn(async move { (page, client.list_projects_page(kind, page).await) });
             }
-            all.extend(batch);
+            let mut pages: BTreeMap<u32, Vec<Project>> = BTreeMap::new();
+            while let Some(joined) = set.join_next().await {
+                let (page, result) =
+                    joined.map_err(|e| ScapiError::Io(format!("listing task failed: {e}")))?;
+                match result {
+                    Ok(list) => {
+                        pages.insert(page, list);
+                    }
+                    Err(err) => {
+                        set.abort_all();
+                        return Err(err);
+                    }
+                }
+            }
+            for (_, list) in pages {
+                let len = list.len();
+                all.extend(list);
+                if len < page_size {
+                    return Ok(all);
+                }
+            }
+            next = last + 1;
         }
         Ok(all)
     }
@@ -287,12 +397,8 @@ impl ScratchClient {
             project_id
         );
         let response = self
-            .http
-            .get(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&url).headers(self.headers(true, None)))
+            .await?;
         let response = check_response(response).await?;
         let bytes = response.bytes().await.map_err(network_error)?;
         Ok(bytes.to_vec())
@@ -306,12 +412,8 @@ impl ScratchClient {
             project_id
         );
         let response = self
-            .http
-            .get(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&url).headers(self.headers(true, None)))
+            .await?;
         let status = response.status();
         if status.is_success() {
             let bytes = response.bytes().await.map_err(network_error)?;
@@ -328,12 +430,8 @@ impl ScratchClient {
             project_id
         );
         let meta_response = self
-            .http
-            .get(&meta_url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&meta_url).headers(self.headers(true, None)))
+            .await?;
         let meta_response = check_response(meta_response).await?;
         let meta_body = meta_response.text().await.map_err(network_error)?;
         let meta: Value = serde_json::from_str(&meta_body)
@@ -348,19 +446,37 @@ impl ScratchClient {
             })?;
         let token_url = format!("{}?token={}", url, urlencoding::encode(token));
         let response = self
-            .http
-            .get(&token_url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&token_url).headers(self.headers(true, None)))
+            .await?;
         let response = check_response(response).await?;
         let bytes = response.bytes().await.map_err(network_error)?;
         Ok(bytes.to_vec())
     }
 
     /// Downloads one costume or sound file from the asset server by its `md5ext`.
+    ///
+    /// With an asset cache set, an asset already fetched comes from the cache.
     pub async fn fetch_asset(&self, md5ext: &str) -> Result<Vec<u8>> {
+        if let Some(cache) = &self.asset_cache
+            && let Some(hit) = cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(md5ext)
+                .cloned()
+        {
+            return Ok(hit.as_ref().clone());
+        }
+        let data = self.fetch_asset_uncached(md5ext).await?;
+        if let Some(cache) = &self.asset_cache {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(md5ext.to_string(), Arc::new(data.clone()));
+        }
+        Ok(data)
+    }
+
+    async fn fetch_asset_uncached(&self, md5ext: &str) -> Result<Vec<u8>> {
         if !sb3::is_valid_md5ext(md5ext) {
             return Err(ScapiError::InvalidProject(format!(
                 "invalid asset name: {md5ext}"
@@ -372,12 +488,8 @@ impl ScratchClient {
             md5ext
         );
         let response = self
-            .http
-            .get(&url)
-            .headers(self.headers(false, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.get(&url).headers(self.headers(false, None)))
+            .await?;
         let response = check_response(response).await?;
         let bytes = response.bytes().await.map_err(network_error)?;
         Ok(bytes.to_vec())
@@ -394,13 +506,13 @@ impl ScratchClient {
         }
         let url = format!("{}/{}", self.endpoints.assets.trim_end_matches('/'), md5ext);
         let response = self
-            .http
-            .post(&url)
-            .headers(self.headers(true, None))
-            .body(data.to_vec())
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .post(&url)
+                    .headers(self.headers(true, None))
+                    .body(data.to_vec()),
+            )
+            .await?;
         let response = check_response(response).await?;
         let body = response.text().await.unwrap_or_default();
         if let Ok(value) = serde_json::from_str::<Value>(&body)
@@ -505,14 +617,14 @@ impl ScratchClient {
             project_id
         );
         let response = self
-            .http
-            .put(&url)
-            .headers(self.headers(true, None))
-            .header(CONTENT_TYPE, "application/json")
-            .body(unpacked.project_json())
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .put(&url)
+                    .headers(self.headers(true, None))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(unpacked.project_json()),
+            )
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -529,14 +641,14 @@ impl ScratchClient {
             urlencoding::encode(title)
         );
         let response = self
-            .http
-            .post(&url)
-            .headers(self.headers(true, None))
-            .header(CONTENT_TYPE, "application/json")
-            .body(unpacked.project_json())
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .post(&url)
+                    .headers(self.headers(true, None))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(unpacked.project_json()),
+            )
+            .await?;
         let response = check_response(response).await?;
         let body = response.text().await.map_err(network_error)?;
         let value: Value = serde_json::from_str(&body)
@@ -562,13 +674,13 @@ impl ScratchClient {
             project_id
         );
         let response = self
-            .http
-            .put(&url)
-            .headers(self.headers(true, None))
-            .json(&patch)
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .put(&url)
+                    .headers(self.headers(true, None))
+                    .json(&patch),
+            )
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -582,12 +694,8 @@ impl ScratchClient {
             action
         );
         let response = self
-            .http
-            .put(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.put(&url).headers(self.headers(true, None)))
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -600,13 +708,13 @@ impl ScratchClient {
         );
         let visibility = if trashed { "trshbyusr" } else { "visible" };
         let response = self
-            .http
-            .put(&url)
-            .headers(self.headers(true, None))
-            .json(&json!({ "visibility": visibility }))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .put(&url)
+                    .headers(self.headers(true, None))
+                    .json(&json!({ "visibility": visibility })),
+            )
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -626,12 +734,8 @@ impl ScratchClient {
             project_id
         );
         let response = self
-            .http
-            .delete(&url)
-            .headers(self.headers(true, None))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(self.http.delete(&url).headers(self.headers(true, None)))
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -642,13 +746,13 @@ impl ScratchClient {
             self.endpoints.site.trim_end_matches('/')
         );
         let response = self
-            .http
-            .put(&url)
-            .headers(self.headers(true, None))
-            .json(&json!({ "csrfmiddlewaretoken": "a", "password": password }))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .put(&url)
+                    .headers(self.headers(true, None))
+                    .json(&json!({ "csrfmiddlewaretoken": "a", "password": password })),
+            )
+            .await?;
         let response = check_response(response).await?;
         let body = response.text().await.map_err(network_error)?;
         let value: Value = serde_json::from_str(&body)
@@ -672,13 +776,13 @@ impl ScratchClient {
             self.endpoints.site.trim_end_matches('/')
         );
         let response = self
-            .http
-            .post(&url)
-            .headers(self.headers(true, None))
-            .json(&json!({ "csrfmiddlewaretoken": "a" }))
-            .send()
-            .await
-            .map_err(network_error)?;
+            .send(
+                self.http
+                    .post(&url)
+                    .headers(self.headers(true, None))
+                    .json(&json!({ "csrfmiddlewaretoken": "a" })),
+            )
+            .await?;
         check_response(response).await.map(|_| ())
     }
 
@@ -727,8 +831,16 @@ impl ScratchClient {
     }
 }
 
+/// One HTTP client for the whole process, so every [`ScratchClient`] shares its connection pool.
+/// It keeps no cookies of its own; each request carries its account's session in its headers.
 fn build_http_client() -> Client {
+    static SHARED: OnceLock<Client> = OnceLock::new();
+    SHARED.get_or_init(new_http_client).clone()
+}
+
+fn new_http_client() -> Client {
     Client::builder()
+        .pool_max_idle_per_host(64)
         .timeout(Duration::from_secs(60))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
@@ -744,6 +856,31 @@ fn build_http_client() -> Client {
         }))
         .build()
         .unwrap_or_else(|_| Client::new())
+}
+
+/// Server-side failures worth one more try.
+fn is_transient(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 500 | 502 | 503 | 504)
+}
+
+/// Waits 0.5 s, 1 s, 2 s, 4 s… with a little jitter so retries don't line up.
+fn backoff(attempt: u32) -> Duration {
+    let base = RETRY_BASE * 2u32.saturating_pow(attempt.min(6));
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() % 250)
+        .unwrap_or(0);
+    base + Duration::from_millis(u64::from(jitter))
+}
+
+/// The pause a 429 asks for, in whole seconds, capped at [`MAX_RETRY_AFTER`].
+fn retry_after(response: &Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
 }
 
 fn network_error(err: reqwest::Error) -> ScapiError {

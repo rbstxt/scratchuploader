@@ -825,7 +825,10 @@ async fn status_codes_map_to_expected_errors() {
         .mount(&server)
         .await;
 
-    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    // No retries here, so each status comes straight back as its error.
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_max_retries(0);
     assert!(matches!(
         client.set_shared(1, true).await.unwrap_err(),
         ScapiError::RateLimited(_)
@@ -843,4 +846,101 @@ async fn status_codes_map_to_expected_errors() {
     assert!(ScapiError::Unauthorized("x".into()).is_auth_error());
     assert!(ScapiError::InvalidSession("x".into()).is_auth_error());
     assert!(!ScapiError::NotFound("x".into()).is_auth_error());
+}
+
+fn list_item(id: u64) -> serde_json::Value {
+    json!({
+        "pk": id,
+        "fields": {
+            "title": format!("P{id}"),
+            "isPublished": false,
+            "visibility": "visible",
+            "creator": { "username": "alice" }
+        }
+    })
+}
+
+#[tokio::test]
+async fn list_projects_fetches_pages_in_parallel_and_keeps_their_order() {
+    let server = MockServer::start().await;
+    // Three full pages of 3, then a short fourth page that ends the list.
+    for page in 1..=4u64 {
+        let ids: Vec<u64> = if page < 4 {
+            (0..3).map(|i| page * 10 + i).collect()
+        } else {
+            vec![41]
+        };
+        let items: Vec<_> = ids.into_iter().map(list_item).collect();
+        Mock::given(method("GET"))
+            .and(path("/site-api/projects/all/"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(items)
+                    // Later pages answer sooner, so order has to come from the page number.
+                    .set_delay(std::time::Duration::from_millis(80 / page)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = ScratchClient::with_endpoints(endpoints_for(&server)).unwrap();
+    let projects = client.list_projects(ProjectKind::All).await.unwrap();
+    let ids: Vec<u64> = projects.iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec![10, 11, 12, 20, 21, 22, 30, 31, 32, 41]);
+}
+
+#[tokio::test]
+async fn rate_limited_request_is_tried_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/get_image/project/7_480x360.png"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/get_image/project/7_480x360.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::with_endpoints(endpoints_for(&server)).unwrap();
+    assert_eq!(client.fetch_thumbnail(7).await.unwrap(), vec![1, 2, 3]);
+}
+
+#[tokio::test]
+async fn post_is_not_repeated_after_a_server_error() {
+    let server = MockServer::start().await;
+    let name = md5ext(SVG, "svg");
+    Mock::given(method("POST"))
+        .and(path(format!("/{name}")))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    assert!(client.upload_asset(&name, SVG).await.is_err());
+}
+
+#[tokio::test]
+async fn shared_asset_cache_downloads_each_asset_once() {
+    let server = MockServer::start().await;
+    for id in [88u64, 89] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(demo_project_json()))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    // Both projects use the same two assets; each is fetched once.
+    mount_asset_gets(&server).await;
+    let cache = scapi::AssetCache::default();
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server))
+        .unwrap()
+        .with_asset_cache(cache);
+    assert_is_demo_sb3(&client.download_project(88).await.unwrap());
+    assert_is_demo_sb3(&client.download_project(89).await.unwrap());
 }

@@ -22,7 +22,13 @@ use crate::store::{self, Store};
 pub const CRED_SERVICE: &str = store::APP_ID;
 const THUMB_MAX_W: u32 = 240;
 const THUMB_MAX_H: u32 = 180;
-const THUMB_CONCURRENCY: usize = 4;
+/// Thumbnails fetched at once. Every request also goes through scapi's shared rate limiter
+/// (200 a second), so these numbers only bound how much work is queued.
+const THUMB_CONCURRENCY: usize = 32;
+/// Projects downloaded at once during a ZIP export.
+const EXPORT_CONCURRENCY: usize = 12;
+/// Projects changed at once in a bulk share, unshare, trash, restore or delete.
+const BULK_CONCURRENCY: usize = 8;
 
 pub type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
@@ -591,15 +597,41 @@ impl Backend {
                 }
             };
             let total = projects.len();
+            // Projects download side by side and share one asset cache, so a costume several
+            // projects use is fetched once. Results go back in the order they were picked.
+            let client = client.with_asset_cache(scapi::AssetCache::default());
+            let sem = Arc::new(Semaphore::new(EXPORT_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for (index, p) in projects.into_iter().enumerate() {
+                let client = client.clone();
+                let sem = sem.clone();
+                set.spawn(async move {
+                    let _permit = sem.acquire_owned().await;
+                    let result = client.download_project(p.id).await;
+                    (index, p, result)
+                });
+            }
+            back.send(AppEvent::ExportProgress {
+                done: 0,
+                total,
+                title: String::new(),
+            });
+            let mut finished: Vec<(usize, Project, scapi::Result<Vec<u8>>)> =
+                Vec::with_capacity(total);
+            while let Some(joined) = set.join_next().await {
+                let Ok(entry) = joined else { continue };
+                back.send(AppEvent::ExportProgress {
+                    done: finished.len() + 1,
+                    total,
+                    title: entry.1.title.clone(),
+                });
+                finished.push(entry);
+            }
+            finished.sort_by_key(|(index, _, _)| *index);
             let mut items: Vec<ExportItem> = Vec::with_capacity(total);
             let mut failed: Vec<(u64, String, String)> = Vec::new();
-            for (i, p) in projects.into_iter().enumerate() {
-                back.send(AppEvent::ExportProgress {
-                    done: i,
-                    total,
-                    title: p.title.clone(),
-                });
-                match client.download_project(p.id).await {
+            for (_, p, result) in finished {
+                match result {
                     Ok(bytes) => items.push(ExportItem {
                         id: p.id,
                         title: p.title.clone(),
@@ -817,20 +849,34 @@ impl Backend {
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
             let mut auth = false;
-            for (i, id) in ids.into_iter().enumerate() {
-                back.send(AppEvent::BulkProgress {
-                    username: username.clone(),
-                    action,
-                    done: i,
-                    total,
+            back.send(AppEvent::BulkProgress {
+                username: username.clone(),
+                action,
+                done: 0,
+                total,
+            });
+            // A few changes run side by side; scapi's shared limiter paces them and backs off
+            // together if Scratch answers 429.
+            let sem = Arc::new(Semaphore::new(BULK_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for id in ids {
+                let client = client.clone();
+                let sem = sem.clone();
+                set.spawn(async move {
+                    let _permit = sem.acquire_owned().await;
+                    let res: scapi::Result<()> = match action {
+                        BulkAction::Share => client.set_shared(id, true).await,
+                        BulkAction::Unshare => client.set_shared(id, false).await,
+                        BulkAction::Trash => client.set_trashed(id, true).await,
+                        BulkAction::Restore => client.restore_project(id).await,
+                        BulkAction::DeleteForever => client.delete_project_forever(id).await,
+                    };
+                    (id, res)
                 });
-                let res: scapi::Result<()> = match action {
-                    BulkAction::Share => client.set_shared(id, true).await,
-                    BulkAction::Unshare => client.set_shared(id, false).await,
-                    BulkAction::Trash => client.set_trashed(id, true).await,
-                    BulkAction::Restore => client.restore_project(id).await,
-                    BulkAction::DeleteForever => client.delete_project_forever(id).await,
-                };
+            }
+            let mut done = 0;
+            while let Some(joined) = set.join_next().await {
+                let Ok((id, res)) = joined else { continue };
                 match res {
                     Ok(()) => succeeded.push(id),
                     Err(err) => {
@@ -840,8 +886,13 @@ impl Backend {
                         failed.push((id, err.to_string()));
                     }
                 }
-                // Tiny pause between sequential mutations keeps Scratch happy on large selections.
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                done += 1;
+                back.send(AppEvent::BulkProgress {
+                    username: username.clone(),
+                    action,
+                    done,
+                    total,
+                });
             }
             back.send(AppEvent::BulkProgress {
                 username: username.clone(),
