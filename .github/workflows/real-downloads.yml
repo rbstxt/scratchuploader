@@ -39,6 +39,7 @@ jobs:
           awk -F'\t' '{print $3}' results.tsv | sort | uniq -c
           echo "--- failed"; grep -P '\tFAILED\t' results.tsv || true
           echo "--- missing assets"; grep -P 'missing=[^\t]' results.tsv || true
+          echo "--- unreadable files"; grep -vP '\tsb$|project\.json=true|\tFAILED\t' results.tsv || true
           echo "--- formats"; awk -F'\t' '$3=="ok"{print $4}' results.tsv | sort | uniq -c
           {
             echo "## Real downloads"
