@@ -7,7 +7,7 @@
 //! and each referenced asset and zipping them together, and uploading means
 //! the reverse: send each asset to the asset server, then send `project.json`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use serde_json::Value;
@@ -57,11 +57,6 @@ pub fn is_valid_md5ext(md5ext: &str) -> bool {
         && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Returns `true` when `project` is a Scratch 3 `project.json` (it has `targets`).
-pub fn is_scratch3(project: &Value) -> bool {
-    project.get("targets").is_some_and(Value::is_array)
-}
-
 fn asset_md5ext(asset: &Value) -> Option<String> {
     if let Some(md5ext) = asset.get("md5ext").and_then(Value::as_str) {
         return Some(md5ext.to_ascii_lowercase());
@@ -91,25 +86,6 @@ fn for_each_asset_mut(
         }
     }
     Ok(())
-}
-
-/// Lists the distinct `md5ext` names of every costume and sound in a
-/// Scratch 3 `project.json`, in sorted order.
-pub fn asset_md5exts(project: &Value) -> Result<Vec<String>> {
-    let mut project = project.clone();
-    let mut names = BTreeSet::new();
-    for_each_asset_mut(&mut project, |asset| {
-        let md5ext = asset_md5ext(asset).ok_or_else(|| invalid("an asset has no md5ext"))?;
-        if !is_valid_md5ext(&md5ext) {
-            return Err(invalid(format!(
-                "invalid asset name: {}",
-                truncate(&md5ext)
-            )));
-        }
-        names.insert(md5ext);
-        Ok(())
-    })?;
-    Ok(names.into_iter().collect())
 }
 
 fn truncate(s: &str) -> String {
@@ -238,39 +214,6 @@ mod tests {
         assert!(!is_valid_md5ext("0123456789abcdef0123456789abcdef.sv/g"));
         assert!(!is_valid_md5ext("0123456789abcdef0123456789abcdef"));
         assert!(!is_valid_md5ext("abc.png"));
-    }
-
-    #[test]
-    fn asset_md5exts_dedupes_and_supports_asset_id_form() {
-        let a = md5ext_of(b"a", "svg");
-        let b_hash = format!("{:x}", md5::compute(b"b"));
-        let project = json!({
-            "targets": [
-                {"costumes": [{"md5ext": a}], "sounds": [{"assetId": b_hash, "dataFormat": "wav"}]},
-                {"costumes": [{"md5ext": a}], "sounds": []}
-            ]
-        });
-        assert_eq!(asset_md5exts(&project).unwrap(), {
-            let mut v = vec![a.clone(), format!("{b_hash}.wav")];
-            v.sort();
-            v
-        });
-    }
-
-    #[test]
-    fn scratch2_project_is_rejected() {
-        let project = json!({"objName": "Stage", "children": []});
-        assert!(!is_scratch3(&project));
-        assert!(matches!(
-            asset_md5exts(&project),
-            Err(ScapiError::InvalidProject(_))
-        ));
-    }
-
-    #[test]
-    fn bad_asset_name_in_project_json_is_rejected() {
-        let project = json!({"targets": [{"costumes": [{"md5ext": "../../x.svg"}]}]});
-        assert!(asset_md5exts(&project).is_err());
     }
 
     #[test]

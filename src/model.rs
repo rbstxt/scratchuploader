@@ -517,6 +517,29 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Reads project ids out of pasted Scratch or TurboWarp links and bare ids, separated by spaces
+/// or commas. The error is the first piece that is neither.
+pub fn parse_project_refs(text: &str) -> Result<Vec<u64>, String> {
+    let mut ids = Vec::new();
+    for piece in text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '、'))
+        .filter(|piece| !piece.is_empty())
+    {
+        let after_link = ["/projects/", "turbowarp.org/"]
+            .iter()
+            .find_map(|mark| piece.split_once(mark))
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
+        let id = after_link
+            .unwrap_or(piece)
+            .parse::<u64>()
+            .map_err(|_| piece.to_string())?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,5 +678,20 @@ mod tests {
         assert_eq!(SortKey::Modified.next(), SortKey::Title);
         assert!(SortKey::Title.default_asc());
         assert!(!SortKey::Modified.default_asc());
+    }
+
+    #[test]
+    fn project_links_and_ids_are_read() {
+        assert_eq!(
+            parse_project_refs(
+                " https://scratch.mit.edu/projects/1015038561/ 42,https://turbowarp.org/7?fps=60\n\
+                 scratch.mit.edu/projects/8/editor#x 42"
+            ),
+            Ok(vec![1015038561, 42, 7, 8])
+        );
+        assert_eq!(parse_project_refs("  "), Ok(vec![]));
+        for bad in ["https://scratch.mit.edu/studios/5", "cat", "-1"] {
+            assert_eq!(parse_project_refs(bad), Err(bad.to_string()));
+        }
     }
 }

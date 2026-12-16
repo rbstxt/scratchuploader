@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use rune::credentials::Credentials;
 use scapi::{
-    CancelToken, MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints,
+    CancelToken, DownloadedProject, MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient,
+    ScratchEndpoints,
 };
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
@@ -155,6 +156,8 @@ pub enum AppEvent {
         path: String,
         ok: usize,
         failed: Vec<(u64, String, String)>,
+        /// Costumes and sounds that projects name but Scratch doesn't have.
+        missing: usize,
         history: HistoryFile,
     },
     ExportFailed {
@@ -164,9 +167,16 @@ pub enum AppEvent {
     SingleDownloadFinished {
         job: JobId,
         path: String,
-        ok: bool,
-        error: Option<String>,
+        /// How many costumes and sounds Scratch doesn't have, or why the download failed.
+        result: Result<usize, String>,
         history: HistoryFile,
+    },
+    /// The projects asked for by link or id, as far as they could be found.
+    ProjectsFound {
+        request: u64,
+        found: Vec<Project>,
+        not_found: Vec<u64>,
+        error: Option<String>,
     },
     BulkProgress {
         username: String,
@@ -683,7 +693,7 @@ impl Backend {
                     (index, p, result)
                 });
             }
-            let mut finished: Vec<(usize, Project, scapi::Result<Vec<u8>>)> =
+            let mut finished: Vec<(usize, Project, scapi::Result<DownloadedProject>)> =
                 Vec::with_capacity(total);
             while let Some(joined) = set.join_next().await {
                 let Ok(entry) = joined else { continue };
@@ -705,15 +715,20 @@ impl Backend {
         finished.sort_by_key(|(index, _, _)| *index);
         let mut items: Vec<ExportItem> = Vec::with_capacity(total);
         let mut failed: Vec<(u64, String, String)> = Vec::new();
+        let mut missing = 0;
         for (_, p, result) in finished {
             match result {
-                Ok(bytes) => items.push(ExportItem {
-                    id: p.id,
-                    title: p.title.clone(),
-                    shared: p.is_shared(),
-                    trashed: p.trashed,
-                    bytes,
-                }),
+                Ok(project) => {
+                    missing += project.missing.len();
+                    items.push(ExportItem {
+                        id: p.id,
+                        title: p.title.clone(),
+                        shared: p.is_shared(),
+                        trashed: p.trashed,
+                        format: project.format,
+                        bytes: project.bytes,
+                    });
+                }
                 Err(err) => failed.push((p.id, p.title.clone(), err.to_string())),
             }
         }
@@ -794,6 +809,7 @@ impl Backend {
             path: path.display().to_string(),
             ok,
             failed,
+            missing,
             history,
         });
     }
@@ -823,15 +839,15 @@ impl Backend {
                         back.send(AppEvent::JobCancelled { job });
                         return;
                     }
-                    Some(Ok(bytes)) => {
-                        let p = path.clone();
-                        match tokio::task::spawn_blocking(move || write_bytes_atomic(&p, &bytes))
-                            .await
-                        {
-                            Ok(Ok(())) => Ok(()),
-                            Ok(Err(message)) => Err(message),
-                            Err(e) => Err(e.to_string()),
-                        }
+                    Some(Ok(file)) => {
+                        let picked = path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let path = archive::path_for_format(&picked, file.format);
+                            write_bytes_atomic(&path, &file.bytes)?;
+                            Ok((path, file.missing.len()))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
                     }
                     Some(Err(err)) => Err(err.to_string()),
                 },
@@ -839,7 +855,7 @@ impl Backend {
             };
             back.forget_job(job);
             match result {
-                Ok(()) => {
+                Ok((path, missing)) => {
                     let now = crate::model::now_ms();
                     let entry = HistoryEntry {
                         id: format!("{now}-single-{}", project.id),
@@ -861,8 +877,7 @@ impl Backend {
                     back.send(AppEvent::SingleDownloadFinished {
                         job,
                         path: path.display().to_string(),
-                        ok: true,
-                        error: None,
+                        result: Ok(missing),
                         history,
                     });
                 }
@@ -871,12 +886,48 @@ impl Backend {
                     back.send(AppEvent::SingleDownloadFinished {
                         job,
                         path: path.display().to_string(),
-                        ok: false,
-                        error: Some(error),
+                        result: Err(error),
                         history,
                     });
                 }
             }
+        });
+    }
+
+    /// Looks up projects that aren't in the account's lists, for saving them by link or id.
+    pub fn spawn_find_projects(&self, request: u64, session_id: String, ids: Vec<u64>) {
+        let back = self.clone();
+        self.spawn(async move {
+            let (mut found, mut not_found, mut error) = (Vec::new(), Vec::new(), None);
+            match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+                Ok(client) => {
+                    let lookups: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| {
+                            let client = client.clone();
+                            (
+                                id,
+                                tokio::spawn(async move { client.fetch_project(id).await }),
+                            )
+                        })
+                        .collect();
+                    for (id, lookup) in lookups {
+                        match lookup.await {
+                            Ok(Ok(project)) => found.push(project),
+                            Ok(Err(ScapiError::NotFound(_))) => not_found.push(id),
+                            Ok(Err(err)) => error = Some(err.to_string()),
+                            Err(err) => error = Some(err.to_string()),
+                        }
+                    }
+                }
+                Err(err) => error = Some(err.to_string()),
+            }
+            back.send(AppEvent::ProjectsFound {
+                request,
+                found,
+                not_found,
+                error,
+            });
         });
     }
 

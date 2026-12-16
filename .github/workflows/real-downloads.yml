@@ -1,0 +1,54 @@
+# Downloads every shared project of a few Scratch users with the real servers, to check that
+# downloads hold up on old (1.4 / 2.0) and hand-edited projects. Run it by hand from Actions.
+name: Real downloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      users:
+        description: Scratch usernames, separated by spaces
+        default: yukku nembence
+  push:
+    branches: ["claude/**"]
+    paths:
+      - crates/scapi/src/**
+      - crates/scapi/examples/download_user.rs
+      - .github/workflows/real-downloads.yml
+
+concurrency:
+  group: real-downloads-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build -p scapi --release --example download_user
+      - name: Download
+        env:
+          USERS: ${{ github.event.inputs.users || 'yukku nembence' }}
+        run: |
+          mkdir -p out
+          # shellcheck disable=SC2086
+          target/release/examples/download_user out $USERS | sort > results.tsv
+          awk -F'\t' '{print $3}' results.tsv | sort | uniq -c
+          echo "--- failed"; grep -P '\tFAILED\t' results.tsv || true
+          echo "--- missing assets"; grep -P 'missing=[^\t]' results.tsv || true
+          echo "--- formats"; awk -F'\t' '$3=="ok"{print $4}' results.tsv | sort | uniq -c
+          {
+            echo "## Real downloads"
+            echo
+            echo '```'
+            awk -F'\t' '{print $1" "$3}' results.tsv | sort | uniq -c
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-downloads
+          path: results.tsv

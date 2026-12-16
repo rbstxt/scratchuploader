@@ -106,7 +106,7 @@ jobs:
           mkdir -p target/snaps
           scenes=(
             login gate explorer selected trash confirm-delete
-            upload upload-done jobs jobs-collapsed accounts history settings edit
+            upload upload-done jobs jobs-collapsed accounts history settings edit from-url
             offline empty search-empty auth-error toast
           )
           for scene in "${scenes[@]}"; do

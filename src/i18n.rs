@@ -309,6 +309,21 @@ fn ja(key: &str) -> &str {
         "time.minutes_ago" => "{n} 分前",
         "time.hours_ago" => "{n} 時間前",
         "time.days_ago" => "{n} 日前",
+        "sidebar.from_url" => "URL から保存",
+        "from_url.title" => "URL から保存",
+        "from_url.body" => {
+            "ほかの人の共有作品も保存できます。複数ある場合は空白で区切ると、ひとつの ZIP にまとめます。"
+        }
+        "from_url.field" => "作品の URL または ID",
+        "from_url.submit" => "保存先を選ぶ",
+        "from_url.looking" => "作品を確認しています…",
+        "from_url.empty" => "作品の URL か ID を入力してください。",
+        "from_url.invalid" => "作品の URL か ID として読み取れません: {text}",
+        "from_url.not_found" => "見つかりません（非共有か、削除された作品です）: {ids}",
+        "from_url.failed" => "作品を確認できませんでした: {err}",
+        "export.missing_assets" => {
+            "保存しました。Scratch に残っていない画像や音 {n} 件は入っていません: {path}"
+        }
         "shortcut.select_all" => "⌘A",
         "shortcut.search" => "⌘F",
         "shortcut.refresh" => "⌘R",
@@ -603,6 +618,21 @@ fn en(key: &str) -> &str {
         "time.minutes_ago" => "{n}m ago",
         "time.hours_ago" => "{n}h ago",
         "time.days_ago" => "{n}d ago",
+        "sidebar.from_url" => "Save from URL",
+        "from_url.title" => "Save from URL",
+        "from_url.body" => {
+            "Works for other people's shared projects too. Separate several with spaces to save them as one ZIP."
+        }
+        "from_url.field" => "Project URL or ID",
+        "from_url.submit" => "Choose where to save",
+        "from_url.looking" => "Looking up the project…",
+        "from_url.empty" => "Enter a project URL or ID.",
+        "from_url.invalid" => "Not a project URL or ID: {text}",
+        "from_url.not_found" => "Not found (unshared or deleted): {ids}",
+        "from_url.failed" => "Could not look up the project: {err}",
+        "export.missing_assets" => {
+            "Saved, without {n} images or sounds that Scratch no longer has: {path}"
+        }
         "shortcut.select_all" => "⌘A",
         "shortcut.search" => "⌘F",
         "shortcut.refresh" => "⌘R",
@@ -884,6 +914,17 @@ pub const ALL_KEYS: &[&str] = &[
     "view.list",
     "detail.close",
     "list.count",
+    "sidebar.from_url",
+    "from_url.title",
+    "from_url.body",
+    "from_url.field",
+    "from_url.submit",
+    "from_url.looking",
+    "from_url.empty",
+    "from_url.invalid",
+    "from_url.not_found",
+    "from_url.failed",
+    "export.missing_assets",
 ];
 
 #[cfg(test)]

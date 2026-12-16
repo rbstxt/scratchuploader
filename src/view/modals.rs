@@ -9,7 +9,7 @@ use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use super::widgets::{self, ButtonKind};
 use crate::app::{
-    ConfirmState, EditState, Modal, State, Toast, ToastKind, UploadPhase, UploadState,
+    ConfirmState, EditState, FromUrlState, Modal, State, Toast, ToastKind, UploadPhase, UploadState,
 };
 use crate::backend::UploadTarget;
 use crate::i18n::{t, tf};
@@ -44,6 +44,7 @@ pub fn modal_view(s: &State, p: Paint, lang: Lang) -> El {
         Some(Modal::Confirm(confirm)) => confirm_modal(s, confirm, p, lang),
         Some(Modal::Upload(up)) => upload_modal(s, up, p, lang),
         Some(Modal::Edit(edit)) => edit_modal(edit, p, lang),
+        Some(Modal::FromUrl(form)) => from_url_modal(form, p, lang),
         None => el(),
     };
 
@@ -841,6 +842,81 @@ fn edit_modal(edit: &EditState, p: Paint, lang: Lang) -> El {
             .gap(8.0)
             .child(cancel)
             .child(save),
+    )
+}
+
+// ---------------------------------------------------------------------- save by link or id
+
+fn from_url_access(s: &mut State) -> Option<&mut TextEdit> {
+    match &mut s.modal {
+        Some(Modal::FromUrl(form)) => Some(&mut form.input),
+        _ => None,
+    }
+}
+
+fn from_url_modal(form: &FromUrlState, p: Paint, lang: Lang) -> El {
+    let mut input = widgets::field(text_input(&form.input, FIELD_TEXT), p)
+        .key("from-url-input")
+        .label(t(lang, "from_url.field").to_string())
+        .placeholder("https://scratch.mit.edu/projects/…", p.faint())
+        .single_line()
+        .read_only(form.busy)
+        .w_full();
+    if !form.busy {
+        input = input
+            .autofocus()
+            .on_edit_opt(from_url_access)
+            .on_submit(|s: &mut State, tx: &mut Tx| s.from_url_submit(tx));
+    }
+    let mut d = sheet(p, "modal-from-url", 480.0)
+        .child(header(
+            p,
+            lang,
+            t(lang, "from_url.title"),
+            Some(t(lang, "from_url.body").to_string()),
+            true,
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(t(lang, "from_url.field").to_string())
+                        .font(LABEL)
+                        .color(p.muted()),
+                )
+                .child(input),
+        );
+    if let Some(err) = &form.error {
+        d = d.child(callout(p, "from-url-error", err.clone()).role("alert"));
+    }
+    let submit = if form.busy {
+        "from_url.looking"
+    } else {
+        "from_url.submit"
+    };
+    d.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(widgets::button(
+                p,
+                "from-url-cancel",
+                t(lang, "action.cancel"),
+                ButtonKind::Ghost,
+                None,
+                |s: &mut State, tx: &mut Tx| s.request_close_modal(tx),
+            ))
+            .child(widgets::button_enabled(
+                p,
+                "from-url-submit",
+                t(lang, submit),
+                ButtonKind::Primary,
+                None,
+                !form.busy,
+                |s: &mut State, tx: &mut Tx| s.from_url_submit(tx),
+            )),
     )
 }
 

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::cancel::CancelToken;
+use crate::download::{self, DownloadedProject, Plan};
 use crate::error::{Result, ScapiError};
 use crate::limiter::RateLimiter;
 use crate::project::{MetadataPatch, Project, ProjectKind};
@@ -29,6 +30,15 @@ const LIST_PAGE_WINDOW: u32 = 10;
 const LIST_MAX_PAGES: u32 = 500;
 /// How many times a request is tried again after a 429, a 5xx or a dropped connection.
 const DEFAULT_MAX_RETRIES: u32 = 4;
+/// How long one download may take. Big projects over a slow line need more than the minute other
+/// requests get; a connection that goes quiet is still dropped after [`QUIET_TIMEOUT`].
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// The longest a response may go without sending anything.
+const QUIET_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many fresh tokens a project download asks for before its refusal counts.
+const TOKEN_TRIES: u32 = 4;
+/// How often an asset that doesn't match its name is fetched again.
+const ASSET_CHECKS: u32 = 4;
 /// The first wait before trying again; it doubles with each attempt.
 const RETRY_BASE: Duration = Duration::from_millis(500);
 /// The longest a 429 holds every request back.
@@ -126,6 +136,9 @@ pub struct ScratchClient {
     /// Assets already on the asset server, so a batch sends a shared costume once.
     sent_assets: Arc<Mutex<HashSet<String>>>,
     create_limits: CreateLimits,
+    /// A pace of its own for creations, set with [`Self::with_create_limits`]. Without one,
+    /// every client aimed at the same project server shares a pace.
+    own_gate: Option<Arc<CreateGate>>,
 }
 
 impl Default for ScratchClient {
@@ -139,6 +152,7 @@ impl Default for ScratchClient {
             asset_cache: None,
             sent_assets: Arc::default(),
             create_limits: CreateLimits::default(),
+            own_gate: None,
         }
     }
 }
@@ -160,6 +174,7 @@ impl ScratchClient {
             asset_cache: None,
             sent_assets: Arc::default(),
             create_limits: CreateLimits::default(),
+            own_gate: None,
         })
     }
 
@@ -185,6 +200,7 @@ impl ScratchClient {
             asset_cache: None,
             sent_assets: Arc::default(),
             create_limits: CreateLimits::default(),
+            own_gate: None,
         })
     }
 
@@ -194,9 +210,11 @@ impl ScratchClient {
         self
     }
 
-    /// Replaces how project creation is paced.
+    /// Replaces how project creation is paced. The client then keeps its own record of what it
+    /// created, apart from other clients aimed at the same server.
     pub fn with_create_limits(mut self, limits: CreateLimits) -> Self {
         self.create_limits = limits;
+        self.own_gate = Some(Arc::new(CreateGate::new()));
         self
     }
 
@@ -507,53 +525,89 @@ impl ScratchClient {
         Ok(bytes.to_vec())
     }
 
-    /// Downloads a project's `project.json`, retrying with a `project_token` if needed.
+    /// Reads a whole response, starting over when the connection breaks part way through.
+    async fn get_bytes(&self, url: &str, include_session: bool) -> Result<Vec<u8>> {
+        let mut attempt = 0;
+        loop {
+            let request = self
+                .http
+                .get(url)
+                .headers(self.headers(include_session, None))
+                .timeout(DOWNLOAD_TIMEOUT);
+            let response = check_response(self.send(request).await?).await?;
+            match response.bytes().await {
+                Ok(bytes) => return Ok(bytes.to_vec()),
+                Err(_) if attempt < self.max_retries => {
+                    tokio::time::sleep(backoff(attempt)).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(network_error(err)),
+            }
+        }
+    }
+
+    /// Looks up any project the account may see by its id, for its title and author.
+    pub async fn fetch_project(&self, project_id: u64) -> Result<Project> {
+        Project::from_api(&self.fetch_metadata(project_id, false).await?)
+    }
+
+    /// `fresh` gets around copies in Scratch's CDN, which may hold an expired token.
+    async fn fetch_metadata(&self, project_id: u64, fresh: bool) -> Result<Value> {
+        let mut url = format!(
+            "{}/projects/{}",
+            self.endpoints.api.trim_end_matches('/'),
+            project_id
+        );
+        if fresh {
+            url = uncached(&url);
+        }
+        serde_json::from_slice(&self.get_bytes(&url, true).await?)
+            .map_err(|e| ScapiError::InvalidResponse(format!("invalid project metadata: {e}")))
+    }
+
+    /// Downloads what the project server has for a project: `project.json`, or a whole file for
+    /// some projects. Asks for a `project_token` when the project needs one, and for another
+    /// when that one is refused.
     pub async fn fetch_project_json(&self, project_id: u64) -> Result<Vec<u8>> {
         let url = format!(
             "{}/{}",
             self.endpoints.projects.trim_end_matches('/'),
             project_id
         );
-        let response = self
-            .send(self.http.get(&url).headers(self.headers(true, None)))
-            .await?;
-        let status = response.status();
-        if status.is_success() {
-            let bytes = response.bytes().await.map_err(network_error)?;
-            return Ok(bytes.to_vec());
+        let mut refused = match self.get_bytes(&url, true).await {
+            Err(err) if is_refusal(&err) => err,
+            result => return result,
+        };
+        for attempt in 0..TOKEN_TRIES {
+            if attempt > 0 {
+                tokio::time::sleep(backoff(attempt - 1)).await;
+            }
+            let meta = match self.fetch_metadata(project_id, attempt > 0).await {
+                // Unshared or gone. One fresh look, in case the CDN hasn't caught up.
+                Err(err) if attempt == 0 && is_refusal(&err) => {
+                    refused = err;
+                    continue;
+                }
+                result => result?,
+            };
+            let token = meta
+                .get("project_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ScapiError::InvalidResponse("project metadata missing project_token".into())
+                })?;
+            let mut token_url = format!("{url}?token={}", urlencoding::encode(token));
+            if attempt > 0 {
+                token_url = uncached(&token_url);
+            }
+            match self.get_bytes(&token_url, true).await {
+                Err(err) if is_refusal(&err) => refused = err,
+                result => return result,
+            }
         }
-        if !matches!(status.as_u16(), 401 | 403 | 404) {
-            let body = response.text().await.unwrap_or_default();
-            return Err(status_error(status, &body));
-        }
-
-        let meta_url = format!(
-            "{}/projects/{}",
-            self.endpoints.api.trim_end_matches('/'),
-            project_id
-        );
-        let meta_response = self
-            .send(self.http.get(&meta_url).headers(self.headers(true, None)))
-            .await?;
-        let meta_response = check_response(meta_response).await?;
-        let meta_body = meta_response.text().await.map_err(network_error)?;
-        let meta: Value = serde_json::from_str(&meta_body)
-            .map_err(|e| ScapiError::InvalidResponse(format!("invalid project JSON: {e}")))?;
-        let token = meta
-            .get("project_token")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ScapiError::InvalidResponse("project metadata missing project_token".into())
-            })?;
-        let token_url = format!("{}?token={}", url, urlencoding::encode(token));
-        let response = self
-            .send(self.http.get(&token_url).headers(self.headers(true, None)))
-            .await?;
-        let response = check_response(response).await?;
-        let bytes = response.bytes().await.map_err(network_error)?;
-        Ok(bytes.to_vec())
+        Err(refused)
     }
 
     /// Downloads one costume or sound file from the asset server by its `md5ext`.
@@ -579,23 +633,33 @@ impl ScratchClient {
         Ok(data)
     }
 
-    async fn fetch_asset_uncached(&self, md5ext: &str) -> Result<Vec<u8>> {
-        if !sb3::is_valid_md5ext(md5ext) {
+    async fn fetch_asset_uncached(&self, name: &str) -> Result<Vec<u8>> {
+        if !download::is_safe_asset_name(name) {
             return Err(ScapiError::InvalidProject(format!(
-                "invalid asset name: {md5ext}"
+                "invalid asset name: {name}"
             )));
         }
         let url = format!(
             "{}/internalapi/asset/{}/get/",
             self.endpoints.assets.trim_end_matches('/'),
-            md5ext
+            urlencoding::encode(name)
         );
-        let response = self
-            .send(self.http.get(&url).headers(self.headers(false, None)))
-            .await?;
-        let response = check_response(response).await?;
-        let bytes = response.bytes().await.map_err(network_error)?;
-        Ok(bytes.to_vec())
+        let mut data = self.get_bytes(&url, false).await?;
+        // A file that doesn't match its name was damaged on the way, or is simply like that on
+        // the server. Getting the same bytes twice tells the two apart.
+        for _ in 0..ASSET_CHECKS {
+            if download::matches_name(name, &data) {
+                return Ok(data);
+            }
+            let again = self.get_bytes(&uncached(&url), false).await?;
+            if again == data {
+                return Ok(data);
+            }
+            data = again;
+        }
+        Err(ScapiError::InvalidResponse(format!(
+            "asset {name} arrives damaged"
+        )))
     }
 
     /// Uploads one costume or sound file to the asset server under its `md5ext`.
@@ -635,33 +699,42 @@ impl ScratchClient {
         Ok(())
     }
 
-    /// Downloads a project as `.sb3` bytes.
+    /// Downloads a project as a file Scratch can open: `.sb3`, or `.sb2` / `.sb` for projects
+    /// last saved in an older version.
     ///
-    /// The project server only holds `project.json`, so this also fetches every
-    /// costume and sound from the asset server and packs them into an archive.
-    /// Scratch 2.0 projects are reported as [`ScapiError::InvalidProject`].
-    pub async fn download_project(&self, project_id: u64) -> Result<Vec<u8>> {
-        let project_json = self.fetch_project_json(project_id).await?;
-        if sb3::looks_like_zip(&project_json) {
-            return Ok(project_json);
-        }
-        let project: Value = serde_json::from_slice(&project_json)
-            .map_err(|e| ScapiError::InvalidResponse(format!("invalid project.json: {e}")))?;
-        if !sb3::is_scratch3(&project) {
-            return Err(ScapiError::InvalidProject(
-                "Scratch 2.0 projects can't be exported yet; open and save it once in Scratch 3.0"
-                    .into(),
-            ));
-        }
-        let names = sb3::asset_md5exts(&project)?;
+    /// The project server rarely holds more than `project.json`, so this also fetches every
+    /// costume and sound from the asset server and packs them into an archive. Assets Scratch
+    /// doesn't have are listed in [`DownloadedProject::missing`] instead of failing the project.
+    pub async fn download_project(&self, project_id: u64) -> Result<DownloadedProject> {
+        let payload = self.fetch_project_json(project_id).await?;
+        let plan = blocking(move || Plan::read(payload)).await?;
         let fetched = self
-            .run_asset_jobs(names, |client, name| async move {
-                let data = client.fetch_asset(&name).await?;
-                Ok((name, data))
+            .run_asset_jobs(plan.names(), |client, name| async move {
+                match client.fetch_asset(&name).await {
+                    Err(err) if !is_missing(&err) => Err(err),
+                    result => Ok((name, result)),
+                }
             })
             .await?;
-        let assets: BTreeMap<String, Vec<u8>> = fetched.into_iter().collect();
-        sb3::pack_sb3(&project_json, &assets)
+        let mut files = HashMap::new();
+        let mut outage = None;
+        for (name, result) in fetched {
+            match result {
+                Ok(data) => {
+                    files.insert(name, data);
+                }
+                Err(err @ ScapiError::Http { status: 503, .. }) => outage = Some(err),
+                Err(_) => {}
+            }
+        }
+        // The asset server has answered 503 for files it doesn't have, but 503 for everything
+        // is the server being down.
+        if files.is_empty()
+            && let Some(err) = outage
+        {
+            return Err(err);
+        }
+        blocking(move || plan.finish(files)).await
     }
 
     /// Uploads every asset of an unpacked project to the asset server, skipping those this
@@ -802,7 +875,10 @@ impl ScratchClient {
             self.endpoints.projects.trim_end_matches('/'),
             urlencoding::encode(title)
         );
-        let gate = CreateGate::for_server(&self.endpoints.projects);
+        let gate = match &self.own_gate {
+            Some(gate) => gate.clone(),
+            None => CreateGate::for_server(&self.endpoints.projects),
+        };
         let _turn = cancel
             .run(gate.turn.lock())
             .await
@@ -1097,6 +1173,7 @@ fn new_http_client() -> Client {
     Client::builder()
         .pool_max_idle_per_host(64)
         .timeout(Duration::from_secs(60))
+        .read_timeout(QUIET_TIMEOUT)
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.stop();
@@ -1128,12 +1205,13 @@ fn created_id(body: &str) -> Result<u64> {
 }
 
 /// Keeps project creations one at a time and spaced out across the whole process.
+#[derive(Debug)]
 struct CreateGate {
     turn: tokio::sync::Mutex<()>,
     pace: Mutex<CreatePace>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct CreatePace {
     /// When recent creations went out, oldest first.
     sent: VecDeque<Instant>,
@@ -1152,13 +1230,15 @@ impl CreateGate {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(server.to_string())
-            .or_insert_with(|| {
-                Arc::new(CreateGate {
-                    turn: tokio::sync::Mutex::new(()),
-                    pace: Mutex::default(),
-                })
-            })
+            .or_insert_with(|| Arc::new(CreateGate::new()))
             .clone()
+    }
+
+    fn new() -> Self {
+        CreateGate {
+            turn: tokio::sync::Mutex::new(()),
+            pace: Mutex::default(),
+        }
     }
 
     fn pace(&self) -> std::sync::MutexGuard<'_, CreatePace> {
@@ -1214,6 +1294,44 @@ impl CreatePace {
             .map(|t| t.saturating_duration_since(now))
             .unwrap_or(Duration::ZERO)
     }
+}
+
+/// Runs work that keeps a thread busy, like packing a big archive, away from the network tasks.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ScapiError::Io(format!("download task failed: {e}")))?
+}
+
+/// The same address with something new at the end, so no cache between here and Scratch answers.
+fn uncached(url: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}v={now}")
+}
+
+/// The project server's answers to a missing, wrong or expired token.
+fn is_refusal(err: &ScapiError) -> bool {
+    matches!(
+        err,
+        ScapiError::Unauthorized(_) | ScapiError::Forbidden(_) | ScapiError::NotFound(_)
+    )
+}
+
+/// The asset server's answers for a file it doesn't have.
+fn is_missing(err: &ScapiError) -> bool {
+    matches!(
+        err,
+        ScapiError::NotFound(_)
+            | ScapiError::Http {
+                status: 400 | 410 | 503,
+                ..
+            }
+    )
 }
 
 /// Server-side failures worth one more try.
