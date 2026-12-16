@@ -106,14 +106,14 @@ jobs:
           mkdir -p target/snaps
           scenes=(
             login gate explorer selected trash confirm-delete
-            upload upload-uploading upload-done accounts history settings edit
+            upload upload-done jobs jobs-collapsed accounts history settings edit
             offline empty search-empty auth-error toast
           )
           for scene in "${scenes[@]}"; do
             echo "Rendering $scene (light)"
             ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene.png" --theme light --scale 2 --settle
           done
-          dark_scenes=(login explorer selected upload upload-uploading upload-done accounts toast)
+          dark_scenes=(login explorer selected upload upload-done jobs accounts toast)
           for scene in "${dark_scenes[@]}"; do
             echo "Rendering $scene-dark"
             ./target/debug/scratchuploader --scene "$scene" --snap "target/snaps/$scene-dark.png" --theme dark --scale 2 --settle

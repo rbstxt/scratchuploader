@@ -135,3 +135,11 @@ pub fn brand_mark(size: f32, p: Paint) -> El {
         )
         .a11y_hidden()
 }
+
+static CHEVRON_UP_GLYPH: Icon = Icon {
+    name: "su-chevron-up",
+    view: 16.0,
+    body: r#"<path d="M4.75 9.75L8 6.5L11.25 9.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// Opens something that sits below, like the queue in the corner.
+pub static CHEVRON_UP: &Icon = &CHEVRON_UP_GLYPH;

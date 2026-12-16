@@ -944,3 +944,73 @@ async fn shared_asset_cache_downloads_each_asset_once() {
     assert_is_demo_sb3(&client.download_project(88).await.unwrap());
     assert_is_demo_sb3(&client.download_project(89).await.unwrap());
 }
+
+#[tokio::test]
+async fn create_project_waits_out_a_429_and_tries_again() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content-name": 55})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let waits = std::sync::Mutex::new(Vec::new());
+    let started = std::time::Instant::now();
+    let id = client
+        .create_project_with("Demo", &demo_sb3(), &scapi::CancelToken::new(), &|d| {
+            waits.lock().unwrap().push(d)
+        })
+        .await
+        .unwrap();
+    assert_eq!(id, 55);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(900));
+    assert_eq!(waits.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_create_during_its_wait_sends_nothing_more() {
+    let server = MockServer::start().await;
+    mount_asset_posts(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "30"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let cancel = scapi::CancelToken::new();
+    let trigger = cancel.clone();
+    let err = client
+        .create_project_with("Demo", &demo_sb3(), &cancel, &move |_| trigger.cancel())
+        .await
+        .unwrap_err();
+    assert_eq!(err, ScapiError::Cancelled);
+}
+
+#[tokio::test]
+async fn cancelled_upload_never_replaces_project_json() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/77"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let client = ScratchClient::from_session(&test_session_id(), endpoints_for(&server)).unwrap();
+    let cancel = scapi::CancelToken::new();
+    cancel.cancel();
+    let err = client
+        .upload_project_with(77, &demo_sb3(), &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err, ScapiError::Cancelled);
+}

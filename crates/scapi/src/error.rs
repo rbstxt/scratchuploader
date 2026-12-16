@@ -43,6 +43,9 @@ pub enum ScapiError {
     /// A local I/O error occurred.
     #[error("I/O error: {0}")]
     Io(String),
+    /// The transfer was cancelled before it finished.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 impl ScapiError {

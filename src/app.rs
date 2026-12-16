@@ -11,7 +11,9 @@ use rune::{
 use scapi::MetadataPatch;
 
 use crate::archive::{self, RawCandidate};
-use crate::backend::{AppEvent, Backend, BootAccount, Emit, UploadJob, UploadResult, UploadTarget};
+use crate::backend::{
+    AppEvent, Backend, BootAccount, Emit, JobId, UploadJob, UploadResult, UploadTarget,
+};
 use crate::i18n::{t, tf};
 use crate::model::{
     AccountIndex, AccountMeta, AuthKind, BulkAction, CacheFile, HistoryEntry, HistoryFile, Lang,
@@ -63,7 +65,7 @@ pub struct ConfirmState {
 pub enum UploadPhase {
     Picking,
     Ready,
-    Uploading,
+    /// Results of a finished upload, opened from the queue.
     Done,
 }
 
@@ -74,7 +76,6 @@ pub struct UploadState {
     pub auth_failed: bool,
     pub error: Option<String>,
     pub preparing: bool,
-    pub progress: Option<(usize, usize, String)>,
     /// The last look before anything is sent to Scratch: what will be created and replaced.
     pub confirming: bool,
 }
@@ -88,7 +89,6 @@ impl UploadState {
             auth_failed: false,
             error: None,
             preparing: false,
-            progress: None,
             confirming: false,
         }
     }
@@ -118,19 +118,89 @@ pub struct EditState {
 }
 
 pub enum OpProgress {
-    Export {
-        done: usize,
-        total: usize,
-        title: String,
-    },
-    Single {
-        title: String,
-    },
     Bulk {
         action: BulkAction,
         done: usize,
         total: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Export,
+    Single,
+    Upload,
+}
+
+impl JobKind {
+    pub fn is_upload(self) -> bool {
+        self == JobKind::Upload
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobStatus {
+    Queued,
+    Running,
+    /// Waiting out Scratch's limit on creating projects, until this wall-clock time (ms).
+    Waiting {
+        until_ms: i64,
+    },
+    Cancelling,
+    Done,
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+impl JobStatus {
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            JobStatus::Queued
+                | JobStatus::Running
+                | JobStatus::Waiting { .. }
+                | JobStatus::Cancelling
+        )
+    }
+
+    /// Started and not yet finished: the one job its lane is busy with.
+    pub fn is_started(self) -> bool {
+        self.is_active() && self != JobStatus::Queued
+    }
+}
+
+pub enum JobPayload {
+    Export {
+        projects: Vec<Project>,
+        path: PathBuf,
+    },
+    Single {
+        project: Project,
+        path: PathBuf,
+    },
+    Upload {
+        items: Vec<UploadJob>,
+    },
+}
+
+/// One download or upload in the queue at the bottom right. Downloads and uploads each run
+/// one job at a time in the order they were added, side by side with each other.
+pub struct Job {
+    pub id: JobId,
+    pub kind: JobKind,
+    pub label: String,
+    pub account: String,
+    session: String,
+    pub status: JobStatus,
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+    pub summary: Option<String>,
+    payload: Option<JobPayload>,
+    /// What an upload sent, kept so its results can be opened and failed files sent again.
+    pub sent: Vec<UploadJob>,
+    pub results: Vec<UploadResult>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +261,9 @@ pub struct State {
     pub thumb_failed: HashSet<u64>,
     pub modal: Option<Modal>,
     pub op: Option<OpProgress>,
+    pub jobs: Vec<Job>,
+    pub next_job: JobId,
+    pub jobs_open: bool,
     pub toast: Option<Toast>,
     pub toast_deadline: Option<Instant>,
     pub drop_hover: bool,
@@ -262,6 +335,9 @@ impl State {
             thumb_failed: HashSet::new(),
             modal: None,
             op: None,
+            jobs: Vec::new(),
+            next_job: 1,
+            jobs_open: false,
             toast: None,
             toast_deadline: None,
             drop_hover: false,
@@ -578,7 +654,6 @@ impl State {
 
     pub fn request_close_modal(&mut self, tx: &mut Tx) {
         match &self.modal {
-            Some(Modal::Upload(up)) if up.phase == UploadPhase::Uploading => return,
             Some(Modal::Edit(edit)) if edit.busy => return,
             _ => {}
         }
@@ -984,24 +1059,6 @@ impl State {
     pub fn op_text(&self, lang: Lang) -> Option<String> {
         match &self.op {
             None => None,
-            Some(OpProgress::Export { done, total, title }) => {
-                let done = done.to_string();
-                let total = total.to_string();
-                Some(tf(
-                    lang,
-                    "export.progress",
-                    &[
-                        ("done", done.as_str()),
-                        ("total", total.as_str()),
-                        ("title", title.as_str()),
-                    ],
-                ))
-            }
-            Some(OpProgress::Single { title }) => Some(tf(
-                lang,
-                "export.single_progress",
-                &[("title", title.as_str())],
-            )),
             Some(OpProgress::Bulk {
                 action,
                 done,
@@ -1139,7 +1196,6 @@ impl State {
             auth_failed: false,
             error: None,
             preparing: true,
-            progress: None,
             confirming: false,
         }));
         self.backend.spawn_prepare_upload(seq, paths);
@@ -1201,46 +1257,42 @@ impl State {
     }
 
     pub fn upload_start(&mut self, tx: &mut Tx) {
-        let Some(username) = self.active_username() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
-            return;
-        };
-        let Some(session) = self.active_session() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
-            return;
-        };
-        let jobs: Vec<UploadJob> = match &mut self.modal {
-            Some(Modal::Upload(up)) => {
-                let jobs: Vec<UploadJob> = up
-                    .candidates
-                    .iter()
-                    .filter(|c| c.selected && c.error.is_none())
-                    .filter_map(|c| {
-                        c.bytes.as_ref().map(|bytes| UploadJob {
-                            title: c.title.clone(),
-                            bytes: bytes.clone(),
-                            target: c.target,
-                        })
+        let items: Vec<UploadJob> = match &self.modal {
+            Some(Modal::Upload(up)) => up
+                .candidates
+                .iter()
+                .filter(|c| c.selected && c.error.is_none())
+                .filter_map(|c| {
+                    c.bytes.as_ref().map(|bytes| UploadJob {
+                        title: c.title.clone(),
+                        bytes: bytes.clone(),
+                        target: c.target,
                     })
-                    .collect();
-                if jobs.is_empty() {
-                    return;
-                }
-                let total = jobs.len();
-                up.confirming = false;
-                up.phase = UploadPhase::Uploading;
-                up.progress = Some((0, total, String::new()));
-                up.results.clear();
-                up.auth_failed = false;
-                up.error = None;
-                jobs
-            }
+                })
+                .collect(),
             _ => return,
         };
-        self.backend.spawn_upload(username, session, jobs);
-        tx.instant();
+        if items.is_empty() {
+            return;
+        }
+        let total = items.len();
+        let label = if total == 1 {
+            items[0].title.clone()
+        } else {
+            let n = total.to_string();
+            tf(self.lang, "jobs.upload_label", &[("n", n.as_str())])
+        };
+        if self.enqueue_job(
+            JobKind::Upload,
+            label,
+            total,
+            JobPayload::Upload { items },
+            tx,
+        ) {
+            self.modal = None;
+            self.pending_upload_request = None;
+            tx.instant();
+        }
     }
 
     /// After a run with failures, go back to the file list with only the failed files ticked,
@@ -1271,7 +1323,6 @@ impl State {
         up.phase = UploadPhase::Ready;
         up.confirming = false;
         up.results.clear();
-        up.progress = None;
         up.auth_failed = false;
         up.error = None;
         tx.instant();
@@ -1284,7 +1335,6 @@ impl State {
             up.candidates.clear();
             up.results.clear();
             up.error = None;
-            up.progress = None;
             up.preparing = false;
             up.auth_failed = false;
         }
@@ -1294,9 +1344,6 @@ impl State {
     // ------------------------------------------------------------------ export / single download
 
     pub fn export_selected_zip(&mut self, tx: &mut Tx) {
-        if self.op.is_some() {
-            return;
-        }
         let Some(username) = self.active_username() else {
             let msg = t(self.lang, "error.auth_expired").to_string();
             self.push_toast(msg, ToastKind::Error, tx);
@@ -1342,33 +1389,21 @@ impl State {
     }
 
     pub fn start_export(&mut self, projects: Vec<Project>, path: PathBuf, tx: &mut Tx) {
-        if self.op.is_some() {
-            return;
-        }
-        let Some(username) = self.active_username() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
-            return;
-        };
-        let Some(session) = self.active_session() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
-            return;
-        };
-        self.op = Some(OpProgress::Export {
-            done: 0,
-            total: projects.len(),
-            title: String::new(),
-        });
-        self.backend
-            .spawn_export_zip(username, session, projects, path);
-        tx.instant();
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let total = projects.len();
+        self.enqueue_job(
+            JobKind::Export,
+            file,
+            total,
+            JobPayload::Export { projects, path },
+            tx,
+        );
     }
 
     pub fn download_single(&mut self, id: u64, tx: &mut Tx) {
-        if self.op.is_some() {
-            return;
-        }
         let Some(project) = self.find_project(id).cloned() else {
             return;
         };
@@ -1404,24 +1439,205 @@ impl State {
     }
 
     pub fn start_single_download(&mut self, project: Project, path: PathBuf, tx: &mut Tx) {
-        if self.op.is_some() {
+        let label = project.title.clone();
+        self.enqueue_job(
+            JobKind::Single,
+            label,
+            1,
+            JobPayload::Single { project, path },
+            tx,
+        );
+    }
+
+    // ------------------------------------------------------------------ download / upload queue
+
+    /// Adds a download or upload to the queue for the account that is signed in now. Returns
+    /// false (with a message) when nobody is signed in.
+    pub fn enqueue_job(
+        &mut self,
+        kind: JobKind,
+        label: String,
+        total: usize,
+        payload: JobPayload,
+        tx: &mut Tx,
+    ) -> bool {
+        let (Some(account), Some(session)) = (self.active_username(), self.active_session()) else {
+            let msg = t(self.lang, "error.auth_expired").to_string();
+            self.push_toast(msg, ToastKind::Error, tx);
+            return false;
+        };
+        let behind_others = self
+            .jobs
+            .iter()
+            .any(|j| j.kind.is_upload() == kind.is_upload() && j.status.is_active());
+        let id = self.next_job;
+        self.next_job += 1;
+        self.jobs.push(Job {
+            id,
+            kind,
+            label,
+            account,
+            session,
+            status: JobStatus::Queued,
+            done: 0,
+            total,
+            current: String::new(),
+            summary: None,
+            payload: Some(payload),
+            sent: Vec::new(),
+            results: Vec::new(),
+        });
+        self.trim_finished_jobs();
+        self.jobs_open = true;
+        self.pump_jobs();
+        if behind_others {
+            let msg = t(self.lang, "jobs.added_waiting").to_string();
+            self.push_toast(msg, ToastKind::Info, tx);
+        }
+        tx.instant();
+        true
+    }
+
+    /// Starts the next queued job in each lane that is free. Downloads and uploads are separate
+    /// lanes, so a long upload never holds up a download.
+    fn pump_jobs(&mut self) {
+        for upload_lane in [false, true] {
+            let lane_busy = self
+                .jobs
+                .iter()
+                .any(|j| j.kind.is_upload() == upload_lane && j.status.is_started());
+            if lane_busy {
+                continue;
+            }
+            let Some(job) = self
+                .jobs
+                .iter_mut()
+                .find(|j| j.kind.is_upload() == upload_lane && j.status == JobStatus::Queued)
+            else {
+                continue;
+            };
+            let Some(payload) = job.payload.take() else {
+                job.status = JobStatus::Failed;
+                continue;
+            };
+            job.status = JobStatus::Running;
+            let (id, account, session) = (job.id, job.account.clone(), job.session.clone());
+            match payload {
+                JobPayload::Export { projects, path } => {
+                    self.backend
+                        .spawn_export_zip(id, account, session, projects, path);
+                }
+                JobPayload::Single { project, path } => {
+                    self.backend
+                        .spawn_download_single(id, account, session, project, path);
+                }
+                JobPayload::Upload { items } => {
+                    job.sent = items.clone();
+                    self.backend.spawn_upload(id, account, session, items);
+                }
+            }
+        }
+    }
+
+    fn finish_job(&mut self, id: JobId, status: JobStatus, summary: String) {
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
+            job.status = status;
+            job.summary = Some(summary);
+            job.done = job.total.max(job.done);
+            job.current.clear();
+        }
+        self.pump_jobs();
+    }
+
+    /// Keeps the list short: only the 30 most recent finished entries stay.
+    fn trim_finished_jobs(&mut self) {
+        const KEEP: usize = 30;
+        let finished = self.jobs.iter().filter(|j| !j.status.is_active()).count();
+        let mut drop = finished.saturating_sub(KEEP);
+        self.jobs.retain(|j| {
+            if drop > 0 && !j.status.is_active() {
+                drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// A queued job is just taken off; a running one is asked to stop and finishes as soon as
+    /// the request it is in the middle of comes back.
+    pub fn cancel_job(&mut self, id: JobId, tx: &mut Tx) {
+        let lang = self.lang;
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        match job.status {
+            JobStatus::Queued => {
+                job.payload = None;
+                job.status = JobStatus::Cancelled;
+                job.summary = Some(t(lang, "jobs.cancelled_before_start").to_string());
+            }
+            JobStatus::Running | JobStatus::Waiting { .. } => {
+                job.status = JobStatus::Cancelling;
+                self.backend.cancel_job(id);
+            }
+            _ => {}
+        }
+        tx.instant();
+    }
+
+    pub fn clear_finished_jobs(&mut self, tx: &mut Tx) {
+        self.jobs.retain(|j| j.status.is_active());
+        tx.instant();
+    }
+
+    pub fn toggle_jobs_panel(&mut self, tx: &mut Tx) {
+        self.jobs_open = !self.jobs_open;
+        tx.instant();
+    }
+
+    pub fn jobs_active_count(&self) -> usize {
+        self.jobs.iter().filter(|j| j.status.is_active()).count()
+    }
+
+    /// Opens a finished upload's per-file results, where failed files can be sent again.
+    pub fn open_job_results(&mut self, id: JobId, tx: &mut Tx) {
+        if self.modal.is_some() {
             return;
         }
-        let Some(username) = self.active_username() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
             return;
         };
-        let Some(session) = self.active_session() else {
-            let msg = t(self.lang, "error.auth_expired").to_string();
-            self.push_toast(msg, ToastKind::Error, tx);
+        if !job.kind.is_upload() || job.results.is_empty() {
             return;
-        };
-        self.op = Some(OpProgress::Single {
-            title: project.title.clone(),
-        });
-        self.backend
-            .spawn_download_single(username, session, project, path);
+        }
+        let candidates = job
+            .sent
+            .iter()
+            .map(|item| UploadCandidate {
+                source_name: item.title.clone(),
+                title: item.title.clone(),
+                project_id: match item.target {
+                    UploadTarget::Update(id) => Some(id),
+                    UploadTarget::New => None,
+                },
+                from_meta: false,
+                size: item.bytes.len(),
+                bytes: Some(item.bytes.clone()),
+                error: None,
+                selected: true,
+                target: item.target,
+            })
+            .collect();
+        self.modal = Some(Modal::Upload(UploadState {
+            phase: UploadPhase::Done,
+            candidates,
+            results: job.results.clone(),
+            auth_failed: job.results.iter().any(|r| r.auth),
+            error: None,
+            preparing: false,
+            confirming: false,
+        }));
         tx.instant();
     }
 
@@ -1828,32 +2044,54 @@ impl State {
                 tx.instant();
             }
 
-            AppEvent::ExportProgress { done, total, title } => {
-                if let Some(OpProgress::Export {
-                    done: d,
-                    total: t_,
-                    title: title_,
-                }) = &mut self.op
-                {
-                    *d = done;
-                    *t_ = total;
-                    *title_ = title;
+            AppEvent::JobProgress {
+                job,
+                done,
+                total,
+                title,
+            } => {
+                if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job) {
+                    j.done = done;
+                    j.total = total;
+                    if !title.is_empty() {
+                        j.current = title;
+                    }
+                    if matches!(j.status, JobStatus::Waiting { .. }) {
+                        j.status = JobStatus::Running;
+                    }
                 }
                 tx.instant();
             }
 
+            AppEvent::JobWaiting { job, secs } => {
+                let until_ms = crate::model::now_ms() + (secs as i64) * 1000;
+                if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job) {
+                    if matches!(j.status, JobStatus::Running | JobStatus::Waiting { .. }) {
+                        j.status = JobStatus::Waiting { until_ms };
+                    }
+                }
+                tx.instant();
+            }
+
+            AppEvent::JobCancelled { job } => {
+                let msg = t(self.lang, "jobs.cancelled").to_string();
+                self.finish_job(job, JobStatus::Cancelled, msg.clone());
+                self.push_toast(msg, ToastKind::Info, tx);
+            }
+
             AppEvent::ExportFinished {
+                job,
                 path,
                 ok: _,
                 failed,
                 history,
             } => {
                 self.history = history;
-                self.op = None;
-                let (msg, kind) = if failed.is_empty() {
+                let (msg, kind, status) = if failed.is_empty() {
                     (
                         tf(self.lang, "export.done", &[("path", path.as_str())]),
                         ToastKind::Success,
+                        JobStatus::Done,
                     )
                 } else {
                     let failed_n = failed.len().to_string();
@@ -1864,38 +2102,35 @@ impl State {
                             &[("failed", failed_n.as_str()), ("path", path.as_str())],
                         ),
                         ToastKind::Info,
+                        JobStatus::Partial,
                     )
                 };
+                self.finish_job(job, status, msg.clone());
                 self.push_toast(msg, kind, tx);
             }
 
-            AppEvent::ExportFailed { message } => {
-                self.op = None;
+            AppEvent::ExportFailed { job, message } => {
                 let msg = tf(self.lang, "export.failed", &[("err", message.as_str())]);
+                self.finish_job(job, JobStatus::Failed, msg.clone());
                 self.push_toast(msg, ToastKind::Error, tx);
             }
 
-            AppEvent::SingleDownloadProgress { title } => {
-                if let Some(OpProgress::Single { title: title_ }) = &mut self.op {
-                    *title_ = title;
-                }
-                tx.instant();
-            }
-
             AppEvent::SingleDownloadFinished {
+                job,
                 path,
                 ok,
                 error,
                 history,
             } => {
-                self.op = None;
                 self.history = history;
                 if ok {
                     let msg = tf(self.lang, "export.single_done", &[("path", path.as_str())]);
+                    self.finish_job(job, JobStatus::Done, msg.clone());
                     self.push_toast(msg, ToastKind::Success, tx);
                 } else {
                     let err = error.unwrap_or_default();
                     let msg = tf(self.lang, "export.single_failed", &[("err", err.as_str())]);
+                    self.finish_job(job, JobStatus::Failed, msg.clone());
                     self.push_toast(msg, ToastKind::Error, tx);
                 }
             }
@@ -2039,7 +2274,6 @@ impl State {
                     up.candidates = mapped;
                     up.preparing = false;
                     up.phase = UploadPhase::Ready;
-                    up.progress = None;
                     up.auth_failed = false;
                     if !has_valid && empty {
                         up.error = Some(t(self.lang, "upload.no_files").to_string());
@@ -2050,35 +2284,46 @@ impl State {
                 }
             }
 
-            AppEvent::UploadProgress { done, total, title } => {
-                if let Some(Modal::Upload(up)) = &mut self.modal {
-                    if up.phase == UploadPhase::Uploading {
-                        up.progress = Some((done, total, title));
-                    }
-                }
-                tx.instant();
-            }
-
             AppEvent::UploadFinished {
+                job,
                 results,
                 auth_failed,
             } => {
-                let failed_n = results.iter().filter(|r| r.error.is_some()).count();
-                let ok = results.len() - failed_n;
-                if let Some(Modal::Upload(up)) = &mut self.modal {
-                    up.phase = UploadPhase::Done;
-                    up.progress = None;
-                    up.results = results;
-                    up.auth_failed = auth_failed;
-                }
+                let cancelled_n = results
+                    .iter()
+                    .filter(|r| matches!(r.error, Some(scapi::ScapiError::Cancelled)))
+                    .count();
+                let failed_n = results.iter().filter(|r| r.error.is_some()).count() - cancelled_n;
+                let ok = results.len() - failed_n - cancelled_n;
                 let ok_s = ok.to_string();
-                let (msg, kind) = if failed_n == 0 {
+                let failed_s = failed_n.to_string();
+                let cancelled_s = cancelled_n.to_string();
+                let (msg, kind, status) = if cancelled_n > 0 {
+                    let key = if failed_n > 0 {
+                        "upload.done_cancelled_failed"
+                    } else {
+                        "upload.done_cancelled"
+                    };
+                    (
+                        tf(
+                            self.lang,
+                            key,
+                            &[
+                                ("ok", ok_s.as_str()),
+                                ("failed", failed_s.as_str()),
+                                ("cancelled", cancelled_s.as_str()),
+                            ],
+                        ),
+                        ToastKind::Info,
+                        JobStatus::Cancelled,
+                    )
+                } else if failed_n == 0 {
                     (
                         tf(self.lang, "upload.done_all", &[("ok", ok_s.as_str())]),
                         ToastKind::Success,
+                        JobStatus::Done,
                     )
                 } else {
-                    let failed_s = failed_n.to_string();
                     (
                         tf(
                             self.lang,
@@ -2090,8 +2335,16 @@ impl State {
                         } else {
                             ToastKind::Error
                         },
+                        if ok > 0 {
+                            JobStatus::Partial
+                        } else {
+                            JobStatus::Failed
+                        },
                     )
                 };
+                if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job) {
+                    j.results = results;
+                }
                 if auth_failed {
                     self.mark_active_needs_relogin();
                     self.lists_auth_error = true;
@@ -2101,6 +2354,7 @@ impl State {
                 if ok > 0 {
                     self.request_lists_reload(tx, false);
                 }
+                self.finish_job(job, status, msg.clone());
                 self.push_toast(msg, kind, tx);
             }
 
@@ -2860,6 +3114,8 @@ fn seed_explorer(s: &mut State) {
     s.thumb_failed.clear();
     s.modal = None;
     s.op = None;
+    s.jobs.clear();
+    s.jobs_open = false;
     s.toast = None;
     s.toast_deadline = None;
     s.drop_hover = false;
@@ -3054,23 +3310,101 @@ fn scene_upload(s: &mut State) {
         auth_failed: false,
         error: None,
         preparing: false,
-        progress: None,
         confirming: false,
     }));
 }
 
-fn scene_upload_uploading(s: &mut State) {
-    seed_explorer(s);
-    s.modal = Some(Modal::Upload(UploadState {
-        phase: UploadPhase::Uploading,
-        candidates: Vec::new(),
+fn demo_job(
+    id: JobId,
+    kind: JobKind,
+    label: &str,
+    status: JobStatus,
+    done: usize,
+    total: usize,
+    current: &str,
+    summary: Option<String>,
+) -> Job {
+    Job {
+        id,
+        kind,
+        label: label.to_string(),
+        account: "griffpatch".to_string(),
+        session: String::new(),
+        status,
+        done,
+        total,
+        current: current.to_string(),
+        summary,
+        payload: None,
+        sent: Vec::new(),
         results: Vec::new(),
-        auth_failed: false,
-        error: None,
-        preparing: false,
-        progress: Some((1, 3, "Beat Maker".to_string())),
-        confirming: false,
-    }));
+    }
+}
+
+fn seed_jobs(s: &mut State) {
+    let lang = s.lang;
+    let wait_until = crate::model::now_ms() + 42_000;
+    s.jobs = vec![
+        demo_job(
+            1,
+            JobKind::Single,
+            "Pixel Painter",
+            JobStatus::Done,
+            1,
+            1,
+            "",
+            Some(tf(
+                lang,
+                "export.single_done",
+                &[("path", "~/Downloads/1004-Pixel Painter.sb3")],
+            )),
+        ),
+        demo_job(
+            2,
+            JobKind::Export,
+            "scratchuploader-griffpatch-20261216-1402.zip",
+            JobStatus::Running,
+            7,
+            12,
+            "Beat Maker",
+            None,
+        ),
+        demo_job(
+            3,
+            JobKind::Upload,
+            &tf(lang, "jobs.upload_label", &[("n", "3")]),
+            JobStatus::Waiting {
+                until_ms: wait_until,
+            },
+            1,
+            3,
+            "New Game",
+            None,
+        ),
+        demo_job(
+            4,
+            JobKind::Single,
+            "Space Run",
+            JobStatus::Queued,
+            0,
+            1,
+            "",
+            None,
+        ),
+    ];
+    s.next_job = 5;
+}
+
+fn scene_jobs(s: &mut State) {
+    seed_explorer(s);
+    seed_jobs(s);
+    s.jobs_open = true;
+}
+
+fn scene_jobs_collapsed(s: &mut State) {
+    seed_explorer(s);
+    seed_jobs(s);
+    s.jobs_open = false;
 }
 
 fn scene_upload_done(s: &mut State) {
@@ -3113,7 +3447,6 @@ fn scene_upload_done(s: &mut State) {
         auth_failed: false,
         error: None,
         preparing: false,
-        progress: None,
         confirming: false,
     }));
 }
@@ -3258,7 +3591,8 @@ pub const SCENES: &'static [(&'static str, fn(&mut State))] = &[
     ("list", scene_list),
     ("sort-menu", scene_sort_menu),
     ("upload", scene_upload),
-    ("upload-uploading", scene_upload_uploading),
+    ("jobs", scene_jobs),
+    ("jobs-collapsed", scene_jobs_collapsed),
     ("upload-done", scene_upload_done),
     ("toast", scene_toast),
     ("accounts", scene_accounts),

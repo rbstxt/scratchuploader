@@ -2,14 +2,16 @@
 //! Everything here runs on a small tokio runtime and reports back through `Emit`; the UI thread
 //! never blocks on network, keychain or filesystem calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::credentials::Credentials;
-use scapi::{MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints};
+use scapi::{
+    CancelToken, MetadataPatch, Project, ProjectKind, ScapiError, ScratchClient, ScratchEndpoints,
+};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use crate::archive::{self, ExportItem, RawCandidate};
@@ -70,6 +72,9 @@ pub enum UploadTarget {
     Update(u64),
 }
 
+/// Identifies one queued download or upload, so progress and cancels reach the right entry.
+pub type JobId = u64;
+
 #[derive(Clone, Debug)]
 pub struct UploadJob {
     pub title: String,
@@ -129,24 +134,35 @@ pub enum AppEvent {
     ThumbnailFailed {
         id: u64,
     },
-    ExportProgress {
+    /// A queued download or upload moved on: `done` of `total`, now on `title`.
+    JobProgress {
+        job: JobId,
         done: usize,
         total: usize,
         title: String,
     },
+    /// An upload is waiting out Scratch's limit on creating projects for `secs` seconds.
+    JobWaiting {
+        job: JobId,
+        secs: u64,
+    },
+    /// A download stopped because it was cancelled; nothing was written.
+    JobCancelled {
+        job: JobId,
+    },
     ExportFinished {
+        job: JobId,
         path: String,
         ok: usize,
         failed: Vec<(u64, String, String)>,
         history: HistoryFile,
     },
     ExportFailed {
+        job: JobId,
         message: String,
     },
-    SingleDownloadProgress {
-        title: String,
-    },
     SingleDownloadFinished {
+        job: JobId,
         path: String,
         ok: bool,
         error: Option<String>,
@@ -169,12 +185,8 @@ pub enum AppEvent {
         request_id: u64,
         candidates: Vec<RawCandidate>,
     },
-    UploadProgress {
-        done: usize,
-        total: usize,
-        title: String,
-    },
     UploadFinished {
+        job: JobId,
         results: Vec<UploadResult>,
         auth_failed: bool,
     },
@@ -201,6 +213,8 @@ pub struct Backend {
     pub emit: Emit,
     history_lock: Arc<Mutex<()>>,
     persist_tx: mpsc::UnboundedSender<PersistCmd>,
+    /// Cancel flags for the downloads and uploads that are running now.
+    cancels: Arc<std::sync::Mutex<HashMap<JobId, CancelToken>>>,
 }
 
 impl Backend {
@@ -241,6 +255,7 @@ impl Backend {
             emit,
             history_lock: Arc::new(Mutex::new(())),
             persist_tx,
+            cancels: Arc::default(),
         }
     }
 
@@ -259,6 +274,36 @@ impl Backend {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         self.rt.spawn(fut);
+    }
+
+    /// Stops a running download or upload. A request already on the wire still finishes, so
+    /// nothing on Scratch is left half-written.
+    pub fn cancel_job(&self, job: JobId) {
+        if let Some(token) = self.cancels.lock().ok().and_then(|m| m.get(&job).cloned()) {
+            token.cancel();
+        }
+    }
+
+    fn job_token(&self, job: JobId) -> CancelToken {
+        let token = CancelToken::new();
+        if let Ok(mut map) = self.cancels.lock() {
+            map.insert(job, token.clone());
+        }
+        token
+    }
+
+    fn forget_job(&self, job: JobId) {
+        if let Ok(mut map) = self.cancels.lock() {
+            map.remove(&job);
+        }
+    }
+
+    async fn current_history(&self) -> HistoryFile {
+        let store = self.store.clone();
+        let _guard = self.history_lock.lock().await;
+        tokio::task::spawn_blocking(move || store.load_history())
+            .await
+            .unwrap_or_default()
     }
 
     fn send(&self, event: AppEvent) {
@@ -579,27 +624,52 @@ impl Backend {
 
     pub fn spawn_export_zip(
         &self,
+        job: JobId,
         username: String,
         session_id: String,
         projects: Vec<Project>,
         path: PathBuf,
     ) {
         let back = self.clone();
+        let cancel = self.job_token(job);
         self.spawn(async move {
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
-            {
-                Ok(c) => c,
-                Err(err) => {
-                    back.send(AppEvent::ExportFailed {
-                        message: err.to_string(),
-                    });
-                    return;
-                }
-            };
-            let total = projects.len();
-            // Projects download side by side and share one asset cache, so a costume several
-            // projects use is fetched once. Results go back in the order they were picked.
-            let client = client.with_asset_cache(scapi::AssetCache::default());
+            back.run_export_zip(job, &cancel, username, session_id, projects, path)
+                .await;
+            back.forget_job(job);
+        });
+    }
+
+    async fn run_export_zip(
+        &self,
+        job: JobId,
+        cancel: &CancelToken,
+        username: String,
+        session_id: String,
+        projects: Vec<Project>,
+        path: PathBuf,
+    ) {
+        let back = self;
+        let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default()) {
+            Ok(c) => c,
+            Err(err) => {
+                back.send(AppEvent::ExportFailed {
+                    job,
+                    message: err.to_string(),
+                });
+                return;
+            }
+        };
+        let total = projects.len();
+        back.send(AppEvent::JobProgress {
+            job,
+            done: 0,
+            total,
+            title: String::new(),
+        });
+        // Projects download side by side and share one asset cache, so a costume several
+        // projects use is fetched once. Results go back in the order they were picked.
+        let client = client.with_asset_cache(scapi::AssetCache::default());
+        let download = async {
             let sem = Arc::new(Semaphore::new(EXPORT_CONCURRENCY));
             let mut set = tokio::task::JoinSet::new();
             for (index, p) in projects.into_iter().enumerate() {
@@ -611,162 +681,161 @@ impl Backend {
                     (index, p, result)
                 });
             }
-            back.send(AppEvent::ExportProgress {
-                done: 0,
-                total,
-                title: String::new(),
-            });
             let mut finished: Vec<(usize, Project, scapi::Result<Vec<u8>>)> =
                 Vec::with_capacity(total);
             while let Some(joined) = set.join_next().await {
                 let Ok(entry) = joined else { continue };
-                back.send(AppEvent::ExportProgress {
+                back.send(AppEvent::JobProgress {
+                    job,
                     done: finished.len() + 1,
                     total,
                     title: entry.1.title.clone(),
                 });
                 finished.push(entry);
             }
-            finished.sort_by_key(|(index, _, _)| *index);
-            let mut items: Vec<ExportItem> = Vec::with_capacity(total);
-            let mut failed: Vec<(u64, String, String)> = Vec::new();
-            for (_, p, result) in finished {
-                match result {
-                    Ok(bytes) => items.push(ExportItem {
-                        id: p.id,
-                        title: p.title.clone(),
-                        shared: p.is_shared(),
-                        trashed: p.trashed,
-                        bytes,
-                    }),
-                    Err(err) => failed.push((p.id, p.title.clone(), err.to_string())),
-                }
+            finished
+        };
+        // Cancelling drops the JoinSet, which stops every download still running.
+        let Some(mut finished) = cancel.run(download).await else {
+            back.send(AppEvent::JobCancelled { job });
+            return;
+        };
+        finished.sort_by_key(|(index, _, _)| *index);
+        let mut items: Vec<ExportItem> = Vec::with_capacity(total);
+        let mut failed: Vec<(u64, String, String)> = Vec::new();
+        for (_, p, result) in finished {
+            match result {
+                Ok(bytes) => items.push(ExportItem {
+                    id: p.id,
+                    title: p.title.clone(),
+                    shared: p.is_shared(),
+                    trashed: p.trashed,
+                    bytes,
+                }),
+                Err(err) => failed.push((p.id, p.title.clone(), err.to_string())),
             }
-            back.send(AppEvent::ExportProgress {
-                done: total,
-                total,
-                title: String::new(),
-            });
-            if items.is_empty() {
-                let message = failed
-                    .first()
-                    .map(|(_, _, e)| e.clone())
-                    .unwrap_or_else(|| "no projects to export".to_string());
-                back.send(AppEvent::ExportFailed { message });
+        }
+        if items.is_empty() {
+            let message = failed
+                .first()
+                .map(|(_, _, e)| e.clone())
+                .unwrap_or_else(|| "no projects to export".to_string());
+            back.send(AppEvent::ExportFailed { job, message });
+            return;
+        }
+        let exported_at = crate::model::now_iso();
+        let account = username.clone();
+        let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+        let titles: Vec<String> = items.iter().map(|i| i.title.clone()).collect();
+        let ok = items.len();
+        let zip_bytes = match tokio::task::spawn_blocking(move || {
+            archive::build_export_zip(&items, &account, &exported_at)
+        })
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(message)) => {
+                back.send(AppEvent::ExportFailed { job, message });
                 return;
             }
-            let exported_at = crate::model::now_iso();
-            let account = username.clone();
-            let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-            let titles: Vec<String> = items.iter().map(|i| i.title.clone()).collect();
-            let ok = items.len();
-            let zip_bytes = match tokio::task::spawn_blocking(move || {
-                archive::build_export_zip(&items, &account, &exported_at)
-            })
-            .await
-            {
-                Ok(Ok(bytes)) => bytes,
-                Ok(Err(message)) => {
-                    back.send(AppEvent::ExportFailed { message });
-                    return;
-                }
-                Err(e) => {
-                    back.send(AppEvent::ExportFailed {
-                        message: e.to_string(),
-                    });
-                    return;
-                }
-            };
-            let path_for_write = path.clone();
-            let write = tokio::task::spawn_blocking(move || {
-                write_bytes_atomic(&path_for_write, &zip_bytes)
-            })
-            .await;
-            match write {
-                Ok(Ok(())) => {}
-                Ok(Err(message)) => {
-                    back.send(AppEvent::ExportFailed { message });
-                    return;
-                }
-                Err(e) => {
-                    back.send(AppEvent::ExportFailed {
-                        message: e.to_string(),
-                    });
-                    return;
-                }
+            Err(e) => {
+                back.send(AppEvent::ExportFailed {
+                    job,
+                    message: e.to_string(),
+                });
+                return;
             }
-            let now = crate::model::now_ms();
-            let entry = HistoryEntry {
-                id: format!("{now}-zip-{ok}"),
-                time: crate::model::now_iso(),
-                path: path.display().to_string(),
-                account: username,
-                kind: "zip".to_string(),
-                count: ok,
-                project_ids: ids,
-                titles,
-            };
-            let store = back.store.clone();
-            let entry_for_disk = entry.clone();
-            let history = {
-                let _guard = back.history_lock.lock().await;
-                tokio::task::spawn_blocking(move || store.append_history(entry_for_disk))
-                    .await
-                    .unwrap_or_default()
-            };
-            back.send(AppEvent::ExportFinished {
-                path: path.display().to_string(),
-                ok,
-                failed,
-                history,
-            });
+        };
+        // Last chance to stop: once the file is being written it is finished, not left half done.
+        if cancel.is_cancelled() {
+            back.send(AppEvent::JobCancelled { job });
+            return;
+        }
+        let path_for_write = path.clone();
+        let write =
+            tokio::task::spawn_blocking(move || write_bytes_atomic(&path_for_write, &zip_bytes))
+                .await;
+        match write {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => {
+                back.send(AppEvent::ExportFailed { job, message });
+                return;
+            }
+            Err(e) => {
+                back.send(AppEvent::ExportFailed {
+                    job,
+                    message: e.to_string(),
+                });
+                return;
+            }
+        }
+        let now = crate::model::now_ms();
+        let entry = HistoryEntry {
+            id: format!("{now}-zip-{ok}"),
+            time: crate::model::now_iso(),
+            path: path.display().to_string(),
+            account: username,
+            kind: "zip".to_string(),
+            count: ok,
+            project_ids: ids,
+            titles,
+        };
+        let store = back.store.clone();
+        let history = {
+            let _guard = back.history_lock.lock().await;
+            tokio::task::spawn_blocking(move || store.append_history(entry))
+                .await
+                .unwrap_or_default()
+        };
+        back.send(AppEvent::ExportFinished {
+            job,
+            path: path.display().to_string(),
+            ok,
+            failed,
+            history,
         });
     }
 
     pub fn spawn_download_single(
         &self,
+        job: JobId,
         username: String,
         session_id: String,
         project: Project,
         path: PathBuf,
     ) {
         let back = self.clone();
+        let cancel = self.job_token(job);
         self.spawn(async move {
-            back.send(AppEvent::SingleDownloadProgress {
+            back.send(AppEvent::JobProgress {
+                job,
+                done: 0,
+                total: 1,
                 title: project.title.clone(),
             });
-            let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
+            let result = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
             {
-                Ok(c) => c,
-                Err(err) => {
-                    let store = back.store.clone();
-                    let history = {
-                        let _guard = back.history_lock.lock().await;
-                        tokio::task::spawn_blocking(move || store.load_history())
-                            .await
-                            .unwrap_or_default()
-                    };
-                    back.send(AppEvent::SingleDownloadFinished {
-                        path: path.display().to_string(),
-                        ok: false,
-                        error: Some(err.to_string()),
-                        history,
-                    });
-                    return;
-                }
-            };
-            let result = match client.download_project(project.id).await {
-                Ok(bytes) => {
-                    let p = path.clone();
-                    match tokio::task::spawn_blocking(move || write_bytes_atomic(&p, &bytes)).await
-                    {
-                        Ok(Ok(())) => Ok(()),
-                        Ok(Err(message)) => Err(message),
-                        Err(e) => Err(e.to_string()),
+                Ok(client) => match cancel.run(client.download_project(project.id)).await {
+                    None => {
+                        back.forget_job(job);
+                        back.send(AppEvent::JobCancelled { job });
+                        return;
                     }
-                }
+                    Some(Ok(bytes)) => {
+                        let p = path.clone();
+                        match tokio::task::spawn_blocking(move || write_bytes_atomic(&p, &bytes))
+                            .await
+                        {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(message)) => Err(message),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                    Some(Err(err)) => Err(err.to_string()),
+                },
                 Err(err) => Err(err.to_string()),
             };
+            back.forget_job(job);
             match result {
                 Ok(()) => {
                     let now = crate::model::now_ms();
@@ -788,6 +857,7 @@ impl Backend {
                             .unwrap_or_default()
                     };
                     back.send(AppEvent::SingleDownloadFinished {
+                        job,
                         path: path.display().to_string(),
                         ok: true,
                         error: None,
@@ -795,14 +865,9 @@ impl Backend {
                     });
                 }
                 Err(error) => {
-                    let store = back.store.clone();
-                    let history = {
-                        let _guard = back.history_lock.lock().await;
-                        tokio::task::spawn_blocking(move || store.load_history())
-                            .await
-                            .unwrap_or_default()
-                    };
+                    let history = back.current_history().await;
                     back.send(AppEvent::SingleDownloadFinished {
+                        job,
                         path: path.display().to_string(),
                         ok: false,
                         error: Some(error),
@@ -925,8 +990,19 @@ impl Backend {
         });
     }
 
-    pub fn spawn_upload(&self, _username: String, session_id: String, jobs: Vec<UploadJob>) {
+    /// Sends files to Scratch one after another. New projects go through scapi's create pacing,
+    /// which spaces them out and waits when Scratch answers 429; each wait is reported so the
+    /// queue can show it. Cancelling skips the files not yet sent; one already on its way
+    /// finishes so Scratch never keeps half a project.
+    pub fn spawn_upload(
+        &self,
+        job: JobId,
+        _username: String,
+        session_id: String,
+        jobs: Vec<UploadJob>,
+    ) {
         let back = self.clone();
+        let cancel = self.job_token(job);
         self.spawn(async move {
             let total = jobs.len();
             let client = match ScratchClient::from_session(&session_id, ScratchEndpoints::default())
@@ -943,46 +1019,64 @@ impl Backend {
                             auth: err.is_auth_error(),
                         })
                         .collect();
-                    back.send(AppEvent::UploadProgress {
-                        done: total,
-                        total,
-                        title: String::new(),
-                    });
+                    back.forget_job(job);
                     back.send(AppEvent::UploadFinished {
+                        job,
                         results,
                         auth_failed: false,
                     });
                     return;
                 }
             };
+            let waiter = back.clone();
+            let on_wait = move |wait: Duration| {
+                waiter.send(AppEvent::JobWaiting {
+                    job,
+                    secs: wait.as_secs_f64().ceil() as u64,
+                });
+            };
             let mut results = Vec::with_capacity(total);
             let mut auth_failed = false;
-            for (i, job) in jobs.into_iter().enumerate() {
-                back.send(AppEvent::UploadProgress {
+            for (i, item) in jobs.into_iter().enumerate() {
+                back.send(AppEvent::JobProgress {
+                    job,
                     done: i,
                     total,
-                    title: job.title.clone(),
+                    title: item.title.clone(),
                 });
-                if auth_failed {
+                let skip = if auth_failed {
+                    Some(ScapiError::Unauthorized("session expired".to_string()))
+                } else if cancel.is_cancelled() {
+                    Some(ScapiError::Cancelled)
+                } else {
+                    None
+                };
+                if let Some(err) = skip {
+                    let auth = err.is_auth_error();
                     results.push(UploadResult {
-                        title: job.title,
-                        target: job.target,
+                        title: item.title,
+                        target: item.target,
                         project_id: None,
-                        error: Some(ScapiError::Unauthorized("session expired".to_string())),
-                        auth: true,
+                        error: Some(err),
+                        auth,
                     });
                     continue;
                 }
-                let res: scapi::Result<u64> = match job.target {
-                    UploadTarget::New => client.create_project(&job.title, &job.bytes).await,
-                    UploadTarget::Update(id) => {
-                        client.upload_project(id, &job.bytes).await.map(|()| id)
+                let res: scapi::Result<u64> = match item.target {
+                    UploadTarget::New => {
+                        client
+                            .create_project_with(&item.title, &item.bytes, &cancel, &on_wait)
+                            .await
                     }
+                    UploadTarget::Update(id) => client
+                        .upload_project_with(id, &item.bytes, &cancel)
+                        .await
+                        .map(|()| id),
                 };
                 match res {
                     Ok(project_id) => results.push(UploadResult {
-                        title: job.title,
-                        target: job.target,
+                        title: item.title,
+                        target: item.target,
                         project_id: Some(project_id),
                         error: None,
                         auth: false,
@@ -993,22 +1087,24 @@ impl Backend {
                             auth_failed = true;
                         }
                         results.push(UploadResult {
-                            title: job.title,
-                            target: job.target,
+                            title: item.title,
+                            target: item.target,
                             project_id: None,
                             error: Some(err),
                             auth: is_auth,
                         });
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(60)).await;
             }
-            back.send(AppEvent::UploadProgress {
+            back.forget_job(job);
+            back.send(AppEvent::JobProgress {
+                job,
                 done: total,
                 total,
                 title: String::new(),
             });
             back.send(AppEvent::UploadFinished {
+                job,
                 results,
                 auth_failed,
             });

@@ -1017,6 +1017,7 @@ fn upload_error_text(lang: Lang, err: &scapi::ScapiError) -> String {
         E::Forbidden(_) => t(lang, "upload.err_forbidden").to_string(),
         E::NotFound(_) => t(lang, "upload.err_not_found").to_string(),
         E::RateLimited(_) => t(lang, "upload.err_rate_limited").to_string(),
+        E::Cancelled => t(lang, "upload.err_cancelled").to_string(),
         E::Network(_) => t(lang, "upload.err_network").to_string(),
         E::InvalidProject(detail) => tf(lang, "upload.err_project", &[("err", detail.as_str())]),
         E::Http { status, .. } if *status == 413 => t(lang, "upload.err_too_large").to_string(),
@@ -1029,14 +1030,9 @@ fn upload_error_text(lang: Lang, err: &scapi::ScapiError) -> String {
 }
 
 fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
-    let closable = up.phase != UploadPhase::Uploading;
-    let title = if up.phase == UploadPhase::Uploading {
-        t(lang, "upload.uploading_title")
-    } else {
-        t(lang, "upload.title")
-    };
+    let title = t(lang, "upload.title");
     let mut d = sheet(p, "modal-upload", 620.0)
-        .child(header(p, lang, title, None, closable))
+        .child(header(p, lang, title, None, true))
         .accepts_extensions(&["sb3", "zip"])
         .on_drop_files(|s: &mut State, files, tx: &mut Tx| s.files_dropped(files, tx))
         .on_drop_rejected(|s: &mut State, _files, tx: &mut Tx| {
@@ -1365,52 +1361,6 @@ fn upload_modal(s: &State, up: &UploadState, p: Paint, lang: Lang) -> El {
                     .child(back)
                     .child(start),
             );
-        }
-
-        UploadPhase::Uploading => {
-            if let Some((done, total, title)) = &up.progress {
-                let done_s = done.to_string();
-                let total_s = total.to_string();
-                d = d.child(
-                    text(tf(
-                        lang,
-                        "upload.uploading",
-                        &[
-                            ("done", done_s.as_str()),
-                            ("total", total_s.as_str()),
-                            ("title", title.as_str()),
-                        ],
-                    ))
-                    .font(ROW_TITLE)
-                    .color(p.muted())
-                    .wrap(),
-                );
-                let ratio = if *total > 0 {
-                    *done as f32 / *total as f32
-                } else {
-                    0.0
-                };
-                let r = if ratio.is_finite() {
-                    ratio.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let mut bar = row().w_full().h(4.0).radius(2.0).fill(p.k.c.layer_03);
-                if r > 0.0 {
-                    bar = bar.child(el().h_full().radius(2.0).fill(p.k.c.text_base).grow(r));
-                }
-                if r < 1.0 {
-                    let rest = (1.0 - r).max(0.001);
-                    bar = bar.child(el().h_full().grow(rest));
-                }
-                d = d.child(bar);
-            } else {
-                d = d.child(
-                    text(t(lang, "upload.preparing").to_string())
-                        .font(SUBTLE)
-                        .color(p.muted()),
-                );
-            }
         }
 
         UploadPhase::Done => {

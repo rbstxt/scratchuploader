@@ -1,6 +1,7 @@
 //! Root view: boot / login / explorer, plus ambient backdrop, modal, toast and drop overlays.
 
 pub mod explorer;
+pub mod jobs;
 pub mod login;
 pub mod modals;
 pub mod widgets;
@@ -38,6 +39,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if s.modal.is_some() {
         root = root.child(modals::modal_view(s, p, s.lang));
+    }
+    if s.phase == Phase::Explorer && !s.jobs.is_empty() {
+        let now_ms = cx.unix_ms();
+        // Rebuild once a second while a job counts down Scratch's create limit.
+        if s.jobs
+            .iter()
+            .any(|j| matches!(j.status, crate::app::JobStatus::Waiting { .. }))
+        {
+            cx.wake_at_unix(now_ms - now_ms.rem_euclid(1000) + 1000);
+        }
+        root = root.child(jobs::jobs_view(s, p, s.lang, now_ms));
     }
     if let Some(toast) = &s.toast {
         root = root.child(toast_view(toast, p));
